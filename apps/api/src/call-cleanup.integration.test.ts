@@ -425,3 +425,31 @@ test("C06 real event adapter routes concrete native events without legacy media 
     await f.cleanup();
   }
 });
+
+for (const [cause, outcome] of [
+  ["ALLOTTED_TIMEOUT", "not_answered"],
+  ["USER_BUSY", "busy"]
+] as const)
+  test(`unanswered outbound ${cause} persists ${outcome} and releases the exact slot`, options, async () => {
+    const f = await cleanupFixture(databaseConfig(testDatabaseUrl()));
+    try {
+      const s = await f.seed();
+      await f.pool.query(
+        "update calls set state='customer_ringing',pstn_answered_at=null,answered_at=null where id=$1",
+        [s.callId]
+      );
+      await event(f, s, false, "CHANNEL_HANGUP_COMPLETE", { hangupCause: cause });
+      assert.equal((await f.snapshot()).calls[0].outcome, outcome);
+      assert.equal((await f.snapshot()).agent_call_slots[0].call_id, s.callId);
+      await event(f, s, true);
+      await event(f, s, false, "CHANNEL_HANGUP_COMPLETE", { hangupCause: "ORIGINATOR_CANCEL" });
+      const final = await f.snapshot();
+      assert.equal(final.calls[0].outcome, outcome);
+      assert.equal(final.agent_call_slots[0].state, "free");
+      assert.ok(
+        final.call_capacity_reservations.every((resource: { state: string }) => resource.state === "released")
+      );
+    } finally {
+      await f.cleanup();
+    }
+  });

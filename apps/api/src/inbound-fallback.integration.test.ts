@@ -190,6 +190,81 @@ const settle = async (f: Fixture, op: any, state = "succeeded") =>
     "update call_operations set state=$2,result='{}',resolved_at=clock_timestamp(),resolution_evidence='synthetic fixed job/effect fixture' where id=$1",
     [op.id, state]
   );
+
+for (const terminal of ["system deadline", "caller BYE"] as const)
+  test(
+    `inbound fallback ${terminal} preserves the terminal reason and closes the pending offer`,
+    options,
+    async () => {
+      const f = await fixture();
+      try {
+        const { id } = await withFlow(f, 15000);
+        const a = await f.agent();
+        const offer = (
+          await f.pool.query(
+            `insert into call_offers(call_id,kind,agent_id,attempt,desk_session_id,desk_revision,binding_generation,deadline_at)
+         values($1,'inbound',$2,1,$3,1,1,clock_timestamp()+interval '10 seconds') returning id`,
+            [id, a.id, a.session]
+          )
+        ).rows[0].id;
+        await f.pool.query("update calls set state='fallback' where id=$1", [id]);
+        const first = (await advanceInboundFallback(f.pool, id))!;
+        assert.equal(first.command_kind, "play_audio");
+        assert.equal(first.request.step, 0);
+        const closed = (await f.pool.query("select state,reason from call_offers where id=$1", [offer]))
+          .rows[0];
+        assert.deepEqual(closed, { state: "canceled", reason: "fallback_started" });
+
+        // The final hangup sender may have started before ESL delivers the caller's BYE.
+        // Only local terminal evidence can attribute that hangup to the system.
+        if (terminal === "caller BYE") {
+          await settle(f, first, "failed");
+          const hangup = (await advanceInboundFallback(f.pool, id))!;
+          assert.equal(hangup.command_kind, "hangup");
+          await f.pool.query("update call_operations set state='uncertain' where id=$1", [hangup.id]);
+          await f.pool.query(
+            "insert into call_execution_attempts(operation_id,owner_id,backend_pid,replica,seat) values($1,$2,pg_backend_pid(),0,0)",
+            [hangup.id, randomUUID()]
+          );
+        }
+
+        await persistInboundQueueEvent(f.pool, {
+          variable_outbound_dialer_ingress_uuid: id,
+          "unique-id": id,
+          "event-name": "CHANNEL_HANGUP_COMPLETE",
+          "event-uuid": randomUUID(),
+          "hangup-cause": terminal === "system deadline" ? "ALLOTTED_TIMEOUT" : "NORMAL_CLEARING",
+          variable_sip_hangup_disposition: terminal === "system deadline" ? "send_bye" : "recv_bye"
+        });
+        await f.end(id);
+        const saved = (await f.pool.query("select outcome,inbound_end_reason from calls where id=$1", [id]))
+          .rows[0];
+        assert.deepEqual(
+          saved,
+          terminal === "system deadline"
+            ? { outcome: "not_answered", inbound_end_reason: "no_answer_deadline" }
+            : { outcome: "customer_hung_up", inbound_end_reason: "caller_hung_up_during_fallback" }
+        );
+        const last = (
+          await f.pool.query("select id from call_operations where call_id=$1 and resolved_at is null", [id])
+        ).rows[0];
+        if (last) await settle(f, last, "failed");
+        assert.equal(await advanceInboundFallback(f.pool, id), null);
+        assert.equal(
+          (
+            await f.pool.query(
+              "select count(*)::int as count from call_offers where call_id=$1 and state='pending'",
+              [id]
+            )
+          ).rows[0].count,
+          0
+        );
+      } finally {
+        await f.cleanup();
+      }
+    }
+  );
+
 test(
   "F03.1 DB: real acceptance versus fallback in both lock orders, delayed timer and HTTP replay",
   options,

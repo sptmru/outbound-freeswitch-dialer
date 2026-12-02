@@ -75,8 +75,8 @@ export async function admitNativeCallControl(
         d.revoked_at,(d.expires_at>clock_timestamp()) as lease_live,d.verified_endpoint from agents a
         join agent_call_slots s on s.agent_id=a.id
         join agent_desk_sessions d on d.id=$3 and d.agent_id=a.id
-        where a.user_id=$1 and a.id=$2`,
-            [input.actorUserId, call?.agent_id, input.intent.deskSessionId]
+        where a.user_id=$1 and a.id=$2 and d.actor_auth_version=$4`,
+            [input.actorUserId, call?.agent_id, input.intent.deskSessionId, input.actorAuthVersion]
           )
         ).rows[0];
         if (!call || !owner || owner.revoked_at || !owner.lease_live)
@@ -87,7 +87,10 @@ export async function admitNativeCallControl(
           owner.binding_generation !== input.intent.bindingGeneration
         )
           throw new CallControlError("revision_conflict");
-        if (owner.verified_generation !== owner.binding_generation || !owner.verified_endpoint)
+        if (
+          input.action !== "end" &&
+          (owner.verified_generation !== owner.binding_generation || !owner.verified_endpoint)
+        )
           throw new CallControlError("endpoint_unavailable");
         if (
           call.ended_at ||

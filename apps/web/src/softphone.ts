@@ -1,4 +1,9 @@
-import { DeskSessionController, type DeskControl } from "./desk-session";
+import {
+  DeskSessionController,
+  rememberDeskIdentity,
+  restoreDeskIdentity,
+  type DeskControl
+} from "./desk-session";
 import { watchRecoveredDialog } from "./sip-dialog-recovery";
 import { serviceInviteIdentity, serviceInviteMatches } from "./service-invites";
 import type { DeskSessionSnapshot } from "./types";
@@ -184,11 +189,19 @@ export function useSoftphoneRegistration(
   const [deskSession, setDeskSession] = useState<DeskSessionSnapshot | null>(null);
   const deskSessionRef = useRef<DeskSessionSnapshot | null>(null);
   const deskControllerRef = useRef<DeskSessionController | null>(null);
+  const occupiedAtSetup = useRef(false);
+  const [registrationAttempt, setRegistrationAttempt] = useState(0);
   const deskControlRef = useRef(deskControl);
   deskControlRef.current = deskControl;
   useEffect(() => {
     deskControllerRef.current?.selectCampaign(deskControl?.campaignId ?? null);
   }, [deskControl?.campaignId]);
+  useEffect(() => {
+    if (deskControl?.occupied === false && occupiedAtSetup.current) {
+      occupiedAtSetup.current = false;
+      setRegistrationAttempt((attempt) => attempt + 1);
+    }
+  }, [deskControl?.occupied]);
   const invitationRef = useRef<Invitation | null>(null);
   const authorizedInvitationsRef = useRef(new WeakSet<Invitation>());
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -395,16 +408,40 @@ export function useSoftphoneRegistration(
       return;
     }
 
-    const deskController = deskControlRef.current
-      ? new DeskSessionController(deskControlRef.current, (session) => {
-          deskSessionRef.current = session;
-          setDeskSession(session);
-        })
-      : null;
+    const control = deskControlRef.current;
+    occupiedAtSetup.current = control?.occupied === true;
+    const restored = occupiedAtSetup.current ? restoreDeskIdentity(user.id, control?.session) : null;
+    const deskController =
+      control && (!occupiedAtSetup.current || restored)
+        ? new DeskSessionController(
+            restored ? { ...control, campaignId: restored.campaignId } : control,
+            (session) => {
+              if (session) rememberDeskIdentity(user.id, session);
+              deskSessionRef.current = session;
+              setDeskSession(session);
+            },
+            undefined,
+            restored
+          )
+        : null;
     deskControllerRef.current = deskController;
     const deskHeartbeat = deskController
       ? window.setInterval(() => void deskController.heartbeat().catch(() => {}), 5000)
       : null;
+    if (occupiedAtSetup.current) {
+      setRuntime({
+        ...idleRuntime,
+        audioPlaybackState: "unavailable",
+        label: "Call audio unavailable",
+        detail: "The active call has no browser audio connection."
+      });
+      void deskController?.resumeControl().catch(() => {});
+      return () => {
+        if (deskHeartbeat !== null) window.clearInterval(deskHeartbeat);
+        void deskController?.close();
+        if (deskControllerRef.current === deskController) deskControllerRef.current = null;
+      };
+    }
     let cancelled = false;
     let mediaStream: MediaStream | null = null;
     let microphoneAllowed = false;
@@ -903,7 +940,13 @@ export function useSoftphoneRegistration(
       clearRemoteAudio();
       void stopCurrentRegistration();
     };
-  }, [audioSetup.processingProfile, audioSetup.selectedInputId, user?.id, Boolean(deskControl)]);
+  }, [
+    audioSetup.processingProfile,
+    audioSetup.selectedInputId,
+    user?.id,
+    Boolean(deskControl),
+    registrationAttempt
+  ]);
 
   return {
     ...runtime,

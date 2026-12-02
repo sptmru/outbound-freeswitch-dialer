@@ -10,13 +10,34 @@ import type {
 export interface DeskControl {
   campaignId: string | null;
   expectedRevision: string | null;
+  occupied?: boolean;
+  session?: DeskSessionSnapshot | null;
+}
+const deskIdentityKey = (userId: string) => `outbound_dialer_desk_identity:${userId}`;
+const deskIdentity = (session: DeskSessionSnapshot) => `${session.id}/${session.bindingGeneration}`;
+
+export function rememberDeskIdentity(userId: string, session: DeskSessionSnapshot) {
+  try {
+    sessionStorage.setItem(deskIdentityKey(userId), deskIdentity(session));
+  } catch {
+    // Storage can be unavailable in the browser's privacy settings.
+  }
+}
+
+export function restoreDeskIdentity(userId: string, session?: DeskSessionSnapshot | null) {
+  if (!session || Date.parse(session.expiresAt) <= Date.now()) return null;
+  try {
+    return sessionStorage.getItem(deskIdentityKey(userId)) === deskIdentity(session) ? session : null;
+  } catch {
+    return null;
+  }
 }
 const defaultApi = {
   create: ((input) => createDeskSession(input)) as typeof createDeskSession,
   update: ((input) => updateDeskSession(input)) as typeof updateDeskSession,
   leave: ((input) => leaveDeskSession(input)) as typeof leaveDeskSession
 };
-/** In-memory, serialized lifecycle. A new browser/Desk must claim its own identity.
+/** Serialized lifecycle. A new browser/Desk must claim its own identity.
  * HTTP/SSE and registration flags cannot attest readiness. Never releases media. */
 export class DeskSessionController {
   private session: DeskSessionSnapshot | null = null;
@@ -29,10 +50,20 @@ export class DeskSessionController {
   constructor(
     control: DeskControl,
     private readonly changed: (session: DeskSessionSnapshot | null) => void,
-    private readonly api = defaultApi
+    private readonly api = defaultApi,
+    private readonly recoveredSession: DeskSessionSnapshot | null = null
   ) {
     this.campaignId = control.campaignId;
-    this.createInput = { ...control, idempotencyKey: crypto.randomUUID() };
+    this.createInput = {
+      campaignId: control.campaignId,
+      expectedRevision: control.expectedRevision,
+      idempotencyKey: crypto.randomUUID()
+    };
+  }
+  resumeControl() {
+    if (!this.recoveredSession) return Promise.resolve();
+    this.accept({ session: this.recoveredSession, revision: this.recoveredSession.revision });
+    return this.heartbeat();
   }
   async start(): Promise<SoftphoneProvisioningResponse> {
     const result = await this.api.create(this.createInput);
@@ -111,7 +142,7 @@ export class DeskSessionController {
     this.closed = true;
     this.changed(null);
     await this.chain;
-    await this.leave();
+    if (!this.recoveredSession) await this.leave();
   }
   private async leave() {
     if (!this.session) return;

@@ -155,6 +155,7 @@ describe("ESL helpers", () => {
       /bridge\(\{[^}]*absolute_codec_string=\^\^:PCMU:PCMA:G729[^}]*\}sofia\/gateway\/sip-trunk\//
     );
     assert.match(command, /ignore_early_media=false,media_bug_answer_req=false/);
+    assert.match(command, /bridge\(\{[^}]*originate_timeout=45,leg_timeout=45,/);
     assert.match(
       command,
       /rtp_rewrite_timestamps=true,rtp_autoflush_during_bridge=true,rtp_notimer_during_bridge=false/
@@ -322,6 +323,7 @@ it("E04.3 native outbound constructor replaces AOR lookup with the exact control
   assert.ok(command.includes(`Operation-ID=${operation.id}`));
   assert.ok(command.includes("rtp_rewrite_timestamps=true"));
   assert.ok(command.includes("bridge_early_media=true"));
+  assert.match(command, /bridge\(\{[^}]*originate_timeout=45,leg_timeout=45,/);
   assert.ok(command.includes("origination_caller_id_number=15551112222"));
   assert.ok(command.includes("sofia/gateway/sip-trunk/14155550100"));
   assert.throws(() =>

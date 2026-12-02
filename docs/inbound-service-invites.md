@@ -37,6 +37,11 @@ A queued/pending intent without sender evidence cannot authorize media.
 Inbound additionally requires E02's accepted offer and open connection attempt;
 outbound requires the persisted C04/C05 admission identity. Transfer requires
 an accepted recipient offer and its connecting/switching transfer operation.
+If the exact recipient operation is already attempted and uncertain, its still
+live INVITE can also authorize while the recipient slot or transfer is uncertain.
+The authorization requires the same fixed participant, reservation, generation,
+leg and pinned SIP endpoint. An accepted offer uses the recipient operation's
+connection deadline.
 For this seam, `call_transfers.operation_id` identifies the fixed recipient
 media operation; G01/G02 must preserve these identities when integrating it.
 

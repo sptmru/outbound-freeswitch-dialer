@@ -462,7 +462,9 @@ export function App() {
   const phoneOptions = desk?.coordination
     ? {
         campaignId: selectedCampaignId ?? desk.campaign?.id ?? null,
-        expectedRevision: desk.coordination.session?.revision ?? null
+        expectedRevision: desk.coordination.session?.revision ?? null,
+        occupied: desk.coordination.slot.state !== "free",
+        session: desk.coordination.session
       }
     : undefined;
   const softphoneRuntime = useSoftphoneRegistration(phoneUser, phoneOptions);

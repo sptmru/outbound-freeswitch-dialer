@@ -15,7 +15,7 @@ import type { SoftphoneRuntime } from "../../softphone";
 import type { AgentDeskResponse, LeadSummary } from "../../types";
 import { CallOfferCard } from "./call-offer";
 import { useTransferControls } from "./transfer-controls";
-import { actionUnavailable, conflictMessage, controllerMutation } from "./coordination";
+import { actionUnavailable, conflictMessage, controllerMutation, ownedDeskMutation } from "./coordination";
 import type { ManualStartIntent } from "../../types";
 import { ActiveCall } from "./active-call";
 import { NoCampaignPanel, RecentAgentCalls, VoicemailJobs } from "./agent-activity-panels";
@@ -221,7 +221,11 @@ export function AgentDesk({
     const capturedAuthority = authority;
     if (!desk.coordination) softphone.startBrowserRingback();
     try {
-      const result = await action();
+      const response = action();
+      const sentRetry = automatic ? null : manualRetry.current;
+      const result = await response;
+      if ("status" in result && result.status === "started" && sentRetry === manualRetry.current)
+        manualRetry.current = null;
       if (
         !mounted.current ||
         latestContext.current !== captured ||
@@ -243,7 +247,6 @@ export function AgentDesk({
         if (!result.activeCall) softphone.stopBrowserRingback();
         onDeskChanged(result);
       }
-      if (!automatic) manualRetry.current = null;
       return "started";
     } catch (error) {
       softphone.stopBrowserRingback();
@@ -367,7 +370,7 @@ export function AgentDesk({
       () =>
         endCall(callId, {
           campaignId: campaign?.id,
-          ...(desk.coordination ? { intent: requireControlIntent(callId) } : {}),
+          ...(desk.coordination ? { intent: requireControlIntent(callId, "hangup") } : {}),
           clientContext: {
             initiator: "agent_desk_hangup_button",
             browserEventTrusted,
@@ -407,8 +410,11 @@ export function AgentDesk({
     );
   }
 
-  function requireControlIntent(callId: string) {
-    const intent = controllerMutation(desk, softphone);
+  function requireControlIntent(callId: string, action?: "hangup") {
+    const intent =
+      action === "hangup"
+        ? ownedDeskMutation(desk, softphone.deskSession)
+        : controllerMutation(desk, softphone);
     if (
       !intent ||
       desk.coordination?.slot.callId !== callId ||

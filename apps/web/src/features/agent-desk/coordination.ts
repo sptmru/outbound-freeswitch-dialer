@@ -1,4 +1,4 @@
-import type { AgentDeskResponse, DeskMutationRequest } from "../../types";
+import type { AgentDeskResponse, DeskMutationRequest, DeskSessionSnapshot } from "../../types";
 import type { SoftphoneRuntime } from "../../softphone";
 
 /** Revisions are canonical PostgreSQL bigint strings, never JS numbers. */
@@ -18,14 +18,26 @@ export function controllerMutation(
   const session = desk.coordination?.session;
   if (
     !phone.registered ||
+    session?.revision !== phone.deskSession?.revision ||
+    session?.campaignId !== desk.campaign?.id ||
+    !session?.ready ||
+    !session.endpointVerified
+  )
+    return null;
+  return ownedDeskMutation(desk, phone.deskSession, idempotencyKey);
+}
+
+export function ownedDeskMutation(
+  desk: AgentDeskResponse,
+  localSession: DeskSessionSnapshot | null | undefined,
+  idempotencyKey = crypto.randomUUID()
+): DeskMutationRequest | null {
+  const session = desk.coordination?.session;
+  if (
     !session ||
-    session.id !== phone.deskSession?.id ||
+    session.id !== localSession?.id ||
+    session.bindingGeneration !== localSession.bindingGeneration ||
     session.revision !== desk.coordination?.revision ||
-    session.revision !== phone.deskSession.revision ||
-    session.bindingGeneration !== phone.deskSession.bindingGeneration ||
-    session.campaignId !== desk.campaign?.id ||
-    !session.ready ||
-    !session.endpointVerified ||
     Date.parse(session.expiresAt) <= Date.now()
   )
     return null;

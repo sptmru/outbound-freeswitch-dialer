@@ -6,11 +6,13 @@ import {
   acceptCallOffer,
   ignoreCallOffer,
   fetchAgentDesk,
+  endCall,
   startNextCall,
   startManualCall,
   startLeadCall
 } from "../../api";
 import { coordinatedDesk, deferredDesk, readyPhone } from "../../test/coordination-fixtures";
+import { transferSource } from "../../test/transfer-fixtures";
 import { controllerMutation, olderDesk } from "./coordination";
 import type { AgentDeskResponse } from "../../types";
 
@@ -19,6 +21,7 @@ vi.mock("../../api", async (original) => ({
   acceptCallOffer: vi.fn(),
   ignoreCallOffer: vi.fn(),
   fetchAgentDesk: vi.fn(),
+  endCall: vi.fn(),
   startNextCall: vi.fn(),
   startManualCall: vi.fn(),
   startLeadCall: vi.fn()
@@ -26,8 +29,7 @@ vi.mock("../../api", async (original) => ({
 
 let play: ReturnType<typeof vi.fn>;
 let pause: ReturnType<typeof vi.fn>;
-function mount(desk = coordinatedDesk()) {
-  const phone = readyPhone(desk);
+function mount(desk = coordinatedDesk(), phone = readyPhone(desk)) {
   phone.startBrowserRingback = vi.fn();
   phone.stopBrowserRingback = vi.fn();
   const changed = vi.fn();
@@ -162,7 +164,10 @@ describe("E03 Agent Desk offers", () => {
   }
   it("E03.2 failed manual admission preserves the offer/number and refetches; network retry keeps request identity", async () => {
     mount();
-    vi.mocked(startManualCall).mockRejectedValue(new ApiError("busy", 409, { code: "capacity_exhausted" }));
+    vi.mocked(startManualCall)
+      .mockRejectedValueOnce(new ApiError("busy", 409, { code: "capacity_exhausted" }))
+      .mockRejectedValueOnce(new TypeError("Response lost"))
+      .mockResolvedValueOnce({ status: "started", revision: "1", callId: "call", operationId: "op" });
     fireEvent.click(
       within(screen.getByLabelText("Manual call").closest("form")!).getByRole("button", {
         name: "Call"
@@ -178,8 +183,81 @@ describe("E03 Agent Desk offers", () => {
       })
     );
     await waitFor(() => expect(startManualCall).toHaveBeenCalledTimes(2));
-    expect(vi.mocked(startManualCall).mock.calls[0][0]).toEqual(vi.mocked(startManualCall).mock.calls[1][0]);
+    await screen.findByText("Response lost");
+    fireEvent.click(
+      within(screen.getByLabelText("Manual call").closest("form")!).getByRole("button", { name: "Call" })
+    );
+    await waitFor(() => expect(startManualCall).toHaveBeenCalledTimes(3));
+    const [rejected, lost, retry] = vi.mocked(startManualCall).mock.calls;
+    expect(retry[0]).toEqual(lost[0]);
+    expect(lost[0]).toEqual(rejected[0]);
     expect(ignoreCallOffer).not.toHaveBeenCalled();
+  });
+  it("uses a fresh manual redial key after Desk updates before the confirmed start response", async () => {
+    const desk = coordinatedDesk();
+    desk.coordination!.offer = null;
+    const view = mount(desk);
+    const active = transferSource("outbound");
+    active.activeCall!.manualDial = true;
+    const started = {
+      status: "started" as const,
+      revision: "1",
+      callId: active.activeCall!.id,
+      operationId: "op"
+    };
+    let resolveResponse!: (result: typeof started) => void;
+    const response = new Promise<typeof started>((resolve) => {
+      resolveResponse = resolve;
+    });
+    vi.mocked(startManualCall).mockReturnValueOnce(response).mockResolvedValueOnce(started);
+    const callButton = () =>
+      within(screen.getByLabelText("Manual call").closest("form")!).getByRole("button", { name: "Call" });
+    const first = callButton();
+    act(() => {
+      first.click();
+      first.click();
+    });
+    expect(startManualCall).toHaveBeenCalledTimes(1);
+    view.snapshot(active);
+    await act(async () => resolveResponse(started));
+    expect(view.changed).not.toHaveBeenCalled();
+    view.snapshot(desk);
+    fireEvent.click(callButton());
+    await waitFor(() => expect(startManualCall).toHaveBeenCalledTimes(2));
+    const [original, redial] = vi.mocked(startManualCall).mock.calls;
+    expect(redial[0].phoneNumber).toBe(original[0].phoneNumber);
+    expect(redial[0].intent!.idempotencyKey).not.toBe(original[0].intent!.idempotencyKey);
+  });
+
+  it("ends the same active call after reload with an unready controlling Desk", async () => {
+    const desk = transferSource("outbound");
+    const phone = readyPhone(desk);
+    desk.coordination!.session!.ready = false;
+    desk.coordination!.session!.endpointVerified = false;
+    phone.registered = false;
+    vi.mocked(endCall).mockResolvedValue({
+      status: "accepted",
+      callId: desk.activeCall!.id,
+      operationId: "end",
+      revision: "1"
+    });
+    mount(desk, phone);
+    fireEvent.click(screen.getByRole("button", { name: "Hang up" }));
+    await waitFor(() =>
+      expect(endCall).toHaveBeenCalledWith(
+        desk.activeCall!.id,
+        expect.objectContaining({
+          intent: expect.objectContaining({
+            deskSessionId: desk.coordination!.session!.id,
+            expectedRevision: "1",
+            bindingGeneration: "1"
+          })
+        })
+      )
+    );
+    expect(screen.getByText("Browser call audio is unavailable")).toBeVisible();
+    expect(startManualCall).not.toHaveBeenCalled();
+    expect(startNextCall).not.toHaveBeenCalled();
   });
   it("E03.3 deferred automatic work retries the same server source without ringback, and revision cancels timer", async () => {
     vi.useFakeTimers();

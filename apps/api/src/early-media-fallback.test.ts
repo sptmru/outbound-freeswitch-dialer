@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { AppConfig } from "./config.js";
 import { createEarlyMediaFallbackController } from "./early-media-fallback.js";
+import { CUSTOMER_ANSWER_TIMEOUT_SECONDS } from "./esl.js";
 
 const callId = "11111111-1111-4111-8111-111111111111";
 const agentLegUuid = "22222222-2222-4222-8222-222222222222";
@@ -26,7 +27,8 @@ function frame(eventName: string, legType: "agent" | "customer", legUuid: string
 
 function createHarness(mediaPacketCounts: number[] = []) {
   const commands: string[] = [];
-  let scheduled: (() => void) | null = null;
+  let time = 0;
+  let scheduled: { at: number; callback: () => void } | null = null;
   const controller = createEarlyMediaFallbackController(
     config,
     { info: () => undefined, warn: () => undefined },
@@ -34,6 +36,7 @@ function createHarness(mediaPacketCounts: number[] = []) {
       clearTimer: () => {
         scheduled = null;
       },
+      now: () => time,
       sendApiCommand: async (_config, command) => {
         commands.push(command);
         return {
@@ -44,8 +47,8 @@ function createHarness(mediaPacketCounts: number[] = []) {
           raw: ""
         };
       },
-      setTimer: (callback) => {
-        scheduled = callback;
+      setTimer: (callback, delay) => {
+        scheduled = { callback, at: time + delay };
         return { unref: () => undefined } as unknown as ReturnType<typeof setTimeout>;
       }
     }
@@ -53,10 +56,14 @@ function createHarness(mediaPacketCounts: number[] = []) {
   return {
     commands,
     controller,
-    fireTimer: () => {
-      const callback = scheduled;
+    fireTimer: (at = scheduled?.at ?? time) => {
+      time = at;
+      const callback = scheduled?.callback;
       scheduled = null;
       callback?.();
+    },
+    setClock: (at: number) => {
+      time = at;
     },
     hasTimer: () => scheduled !== null
   };
@@ -90,7 +97,7 @@ describe("early media fallback", () => {
       `uuid_set_media_stats ${customerLegUuid}`,
       `uuid_getvar ${customerLegUuid} rtp_audio_in_media_packet_count`,
       `uuid_setvar ${customerLegUuid} api_on_answer uuid_break ${agentLegUuid} all`,
-      `uuid_broadcast ${agentLegUuid} tone_stream://${tone};loops=-1 aleg`
+      `uuid_broadcast ${agentLegUuid} playback::{timeout=44300}tone_stream://${tone};loops=-1 aleg`
     ]);
     assert.equal(
       harness.commands.some((command) => command.includes("uuid_displace")),
@@ -104,7 +111,7 @@ describe("early media fallback", () => {
       `uuid_set_media_stats ${customerLegUuid}`,
       `uuid_getvar ${customerLegUuid} rtp_audio_in_media_packet_count`,
       `uuid_setvar ${customerLegUuid} api_on_answer uuid_break ${agentLegUuid} all`,
-      `uuid_broadcast ${agentLegUuid} tone_stream://${tone};loops=-1 aleg`,
+      `uuid_broadcast ${agentLegUuid} playback::{timeout=44300}tone_stream://${tone};loops=-1 aleg`,
       `uuid_set_media_stats ${customerLegUuid}`,
       `uuid_getvar ${customerLegUuid} rtp_audio_in_media_packet_count`,
       `uuid_break ${agentLegUuid} all`
@@ -136,4 +143,49 @@ describe("early media fallback", () => {
     assert.equal(harness.commands.at(-1), `uuid_break ${agentLegUuid} all`);
     assert.equal(harness.hasTimer(), false);
   });
+
+  for (const [sip, progress] of [
+    ["180", "CHANNEL_PROGRESS"],
+    ["183 without RTP", "CHANNEL_PROGRESS_MEDIA"]
+  ]) {
+    it(`bounds active ringback through the original customer deadline for SIP ${sip}`, async () => {
+      const harness = createHarness();
+      harness.controller.handle(frame("CHANNEL_CREATE", "agent", agentLegUuid));
+      harness.controller.handle(frame("CHANNEL_CREATE", "customer", customerLegUuid));
+      harness.controller.handle(frame(progress, "customer", customerLegUuid));
+      harness.fireTimer();
+      await harness.controller.waitForIdle();
+      assert.match(harness.commands.at(-1)!, /playback::\{timeout=44300\}tone_stream/);
+      harness.controller.handle(frame(progress, "customer", customerLegUuid));
+      harness.fireTimer(CUSTOMER_ANSWER_TIMEOUT_SECONDS * 1000);
+      await harness.controller.waitForIdle();
+      assert.equal(harness.commands.at(-1), `uuid_break ${agentLegUuid} all`);
+      assert.equal(harness.hasTimer(), false);
+      assert.equal(harness.commands.filter((c) => c.startsWith("uuid_broadcast")).length, 1);
+      // Delivery of the answer after the timer can still leave the native call up.
+      harness.controller.handle(frame("CHANNEL_ANSWER", "customer", customerLegUuid));
+      await harness.controller.waitForIdle();
+      assert.deepEqual(harness.commands.slice(4), [`uuid_break ${agentLegUuid} all`]);
+    });
+  }
+
+  for (const event of ["CHANNEL_ANSWER", "CHANNEL_HANGUP_COMPLETE"]) {
+    it(`stops ringback once when ${event} wins the deadline race, without hanging up an answered call`, async () => {
+      const harness = createHarness();
+      harness.controller.handle(frame("CHANNEL_CREATE", "agent", agentLegUuid));
+      harness.controller.handle(frame("CHANNEL_CREATE", "customer", customerLegUuid));
+      harness.fireTimer();
+      await harness.controller.waitForIdle();
+      harness.setClock(CUSTOMER_ANSWER_TIMEOUT_SECONDS * 1000);
+      harness.controller.handle(frame(event, "customer", customerLegUuid));
+      harness.fireTimer(CUSTOMER_ANSWER_TIMEOUT_SECONDS * 1000);
+      await harness.controller.waitForIdle();
+      assert.equal(harness.hasTimer(), false);
+      assert.deepEqual(harness.commands.slice(4), [`uuid_break ${agentLegUuid} all`]);
+      assert.equal(
+        harness.commands.some((c) => c.startsWith("uuid_kill")),
+        false
+      );
+    });
+  }
 });

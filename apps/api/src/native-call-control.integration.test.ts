@@ -15,6 +15,7 @@ import {
 import { CallExecutor } from "./call-executor.js";
 import { nativeCallControlExecutor } from "./native-call-control.js";
 import { __testing as events } from "./esl-events.js";
+import { readDeskCoordination } from "./dashboard/desk-coordination.js";
 const options = {
   skip: !process.env.TEST_DATABASE_URL ? "TEST_DATABASE_URL absent; use isolated runner" : false,
   timeout: 30000
@@ -214,9 +215,9 @@ async function testExecutor(f: Awaited<ReturnType<typeof fixture>>) {
   };
 }
 
-for (const mode of ["end", "end-before-answer", "drop-voicemail"] as const)
+for (const mode of ["end", "end-before-answer", "end-after-reload", "drop-voicemail"] as const)
   test(`C06 actual HTTP/C03 ${mode}: fixed jobs, exact events, retry and pause`, options, async () => {
-    const action = mode === "end-before-answer" ? "end" : mode;
+    const action = mode === "drop-voicemail" ? mode : "end";
     const f = await fixture(),
       ex = await testExecutor(f);
     let http: Awaited<ReturnType<typeof cleanupHttp>> | undefined;
@@ -251,11 +252,58 @@ for (const mode of ["end", "end-before-answer", "drop-voicemail"] as const)
       const adapter = nativeCallControlExecutor(f.pool, ex.executor, peer);
       http = await cleanupHttp(f, { wake: adapter.wakeExecutor });
       const body = { intent: http.intent() };
+      if (mode === "end-after-reload") {
+        const before = await readDeskCoordination(f.pool, f.userId, f.campaignId);
+        await f.pool.query(
+          "update agent_desk_sessions set ready=false,verified_endpoint=null,verified_generation=null,verified_at=null,revision=revision+1 where id=$1",
+          [body.intent.deskSessionId]
+        );
+        const reloaded = await readDeskCoordination(f.pool, f.userId, f.campaignId);
+        assert.deepEqual(reloaded!.slot, before!.slot);
+        assert.equal(reloaded!.slot.callId, s.callId);
+        assert.equal(reloaded!.session!.id, before!.session!.id);
+        assert.equal(reloaded!.session!.ready, false);
+        assert.equal(reloaded!.session!.endpointVerified, false);
+        assert.equal((await http.api(s.callId, "end", body)).json().code, "revision_conflict");
+        body.intent.expectedRevision = reloaded!.revision;
+        const denied = async (intent = body.intent) =>
+          (await http!.api(s.callId, "end", { intent })).json().code;
+        assert.equal(await denied({ ...body.intent, deskSessionId: randomUUID() }), "not_controller");
+        assert.equal(await denied({ ...body.intent, bindingGeneration: "2" }), "revision_conflict");
+        await f.pool.query(
+          "update agent_desk_sessions set created_at=clock_timestamp()-interval '1 hour',expires_at=clock_timestamp()-interval '1 second' where id=$1",
+          [body.intent.deskSessionId]
+        );
+        assert.equal(await denied(), "not_controller");
+        await f.pool.query(
+          "update agent_desk_sessions set expires_at=clock_timestamp()+interval '1 hour',revoked_at=clock_timestamp() where id=$1",
+          [body.intent.deskSessionId]
+        );
+        assert.equal(await denied(), "not_controller");
+        await f.pool.query(
+          "update agent_desk_sessions set revoked_at=null,actor_auth_version=2 where id=$1",
+          [body.intent.deskSessionId]
+        );
+        assert.equal(await denied(), "not_controller");
+        await f.pool.query("update agent_desk_sessions set actor_auth_version=1 where id=$1", [
+          body.intent.deskSessionId
+        ]);
+        assert.equal(
+          (await http.api(s.callId, "dtmf", { ...body, digit: "1" })).json().code,
+          "endpoint_unavailable"
+        );
+        assert.equal(peer.sent.length, 0);
+      }
       await f.pool.query("update agents set availability_status='paused' where id=$1", [f.agentId]);
       const response = await http.api(s.callId, action, body);
       assert.equal(response.statusCode, 200, response.body);
       const snap = await f.snapshot();
       assert.equal(peer.sent.length, 2);
+      if (mode === "end-after-reload") {
+        assert.ok(peer.sent[0].includes(`uuid_kill ${s.customerUuid} NORMAL_CLEARING`));
+        assert.ok(peer.sent[1].includes(`uuid_kill ${s.agentUuid} NORMAL_CLEARING`));
+        assert.equal(snap.call_legs.filter((leg: { ended_at: Date | null }) => leg.ended_at).length, 2);
+      }
       assert.equal(
         snap.call_operations.filter((o: { resolved_at: Date | null }) => !o.resolved_at).length,
         0

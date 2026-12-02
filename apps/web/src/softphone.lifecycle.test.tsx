@@ -101,10 +101,13 @@ vi.mock("sip.js", () => {
 });
 
 import { useSoftphoneRegistration } from "./softphone";
+import { rememberDeskIdentity } from "./desk-session";
+import { coordinatedDesk } from "./test/coordination-fixtures";
 
 describe("softphone registration lifecycle", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    sessionStorage.clear();
     window.localStorage.removeItem("outbound_dialer_audio_input_id");
     window.localStorage.removeItem("outbound_dialer_audio_output_id");
     window.localStorage.removeItem("outbound_dialer_audio_processing_profile");
@@ -473,6 +476,80 @@ describe("softphone registration lifecycle", () => {
     expect(s.invitation.reject).toHaveBeenCalled();
     unmount();
   });
+  it("restores only the occupied Desk binding from this tab and waits for release before registering", async () => {
+    setGetUserMedia(async () => mediaStream());
+    const session = coordinatedDesk().coordination!.session!;
+    rememberDeskIdentity(user.id, session);
+    const unready = { ...session, ready: false, endpointVerified: false };
+    mocks.updateDesk.mockResolvedValue({ session: unready, revision: session.revision });
+    mocks.createDesk.mockResolvedValue({
+      session: { ...unready, id: crypto.randomUUID(), bindingGeneration: "2", revision: "2" },
+      revision: "2",
+      sip: {
+        username: "desk_new",
+        password: "fixture",
+        domain: "example.test",
+        websocketUrl: "wss://example.test",
+        iceServers: []
+      }
+    });
+    const options = {
+      campaignId: session.campaignId,
+      expectedRevision: session.revision,
+      session,
+      occupied: true
+    };
+    const { result, rerender, unmount } = renderHook((control) => useSoftphoneRegistration(user, control), {
+      initialProps: options
+    });
+    await waitFor(() =>
+      expect(mocks.updateDesk).toHaveBeenCalledWith(
+        expect.objectContaining({
+          deskSessionId: session.id,
+          bindingGeneration: session.bindingGeneration,
+          ready: false
+        })
+      )
+    );
+    expect(result.current.deskSession).toMatchObject(unready);
+    expect(result.current.audioPlaybackState).toBe("unavailable");
+    expect(mocks.createDesk).not.toHaveBeenCalled();
+    expect(mocks.register).not.toHaveBeenCalled();
+    expect(mocks.authorizeInvite).not.toHaveBeenCalled();
+    rerender({ ...options, occupied: false });
+    await waitFor(() => expect(mocks.register).toHaveBeenCalledTimes(1));
+    expect(mocks.leaveDesk).not.toHaveBeenCalled();
+    expect(mocks.createDesk).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it.each(["foreign tab", "expired binding", "replaced binding"])(
+    "refuses occupied Desk recovery for a %s",
+    async (mode) => {
+      const session = coordinatedDesk().coordination!.session!;
+      if (mode !== "foreign tab") rememberDeskIdentity(user.id, session);
+      const current =
+        mode === "expired binding"
+          ? { ...session, expiresAt: new Date(Date.now() - 1).toISOString() }
+          : mode === "replaced binding"
+            ? { ...session, id: crypto.randomUUID(), bindingGeneration: "2" }
+            : session;
+      const { result } = renderHook(() =>
+        useSoftphoneRegistration(user, {
+          campaignId: session.campaignId,
+          expectedRevision: session.revision,
+          session: current,
+          occupied: true
+        })
+      );
+      expect(result.current.deskSession).toBeNull();
+      expect(result.current.audioPlaybackState).toBe("unavailable");
+      expect(mocks.updateDesk).not.toHaveBeenCalled();
+      expect(mocks.createDesk).not.toHaveBeenCalled();
+      expect(mocks.register).not.toHaveBeenCalled();
+    }
+  );
+
   it("D01 native Desk uses generation credentials, verifies after REGISTER and leaves its own binding", async () => {
     setGetUserMedia(async () => mediaStream());
     const session = {

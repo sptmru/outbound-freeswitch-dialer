@@ -38,5 +38,5 @@ else
   event("failed")
 end
 -- A later committed step transfers this leg; absent workers remain bounded.
-session:setVariable("park_timeout", tostring(math.max(1, deadline-os.time())))
+session:setVariable("park_timeout", tostring(math.max(1, deadline-os.time())) .. ":ALLOTTED_TIMEOUT")
 session:execute("park")

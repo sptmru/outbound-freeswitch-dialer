@@ -18,6 +18,7 @@ The page refreshes state from the server through live update signals and periodi
 - The browser plays an immediate local ringing cue while call audio connects. It yields to carrier-provided ringback or announcements as soon as remote audio starts. When the carrier supplies no audible early media, FreeSWITCH continues with its own ringback fallback after a short delay. The operator remains responsible for deciding whether a human or mailbox answered after answer audio begins.
 - Use the keypad for DTMF only when it is enabled.
 - Use **Hang up** for the active interactive call. Outcomes are determined by backend lifecycle events; do not infer success from the timer or audio alone.
+- If you reload during an active call, the Desk can still show the same call while browser audio is unavailable. Use **Hang up** in the controlling tab to end it.
 - A failed/retryable contact is not immediately callable again. The server enforces the configured attempt limit and delay.
 
 ## Drop Voicemail

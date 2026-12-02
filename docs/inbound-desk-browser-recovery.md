@@ -7,6 +7,15 @@ that commit. Issue closure remains the owner's decision.
 
 ## Behavior
 
+A full page reload loses the browser's in-memory SIP dialog. If the occupied
+Desk binding in the authenticated snapshot matches the identity saved in this
+tab's session storage and its lease is live, the browser resumes its heartbeat
+with `ready=false`. The active call displays that browser audio is unavailable.
+**Hang up** submits the normal `POST /agent/calls/:callId/end` with that Desk
+identity and the current revision. The API checks the active owner and exact
+slot and leg identities independently of SIP readiness. The browser starts a
+new registration after the occupied slot is released.
+
 A WSS disconnect preserves the established invitation, peer connection, remote
 audio and telemetry. Registration loss immediately clears Desk readiness. Native
 Desk / established-call transport recovery makes at most five attempts, two

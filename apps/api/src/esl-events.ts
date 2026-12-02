@@ -2380,7 +2380,7 @@ function mapHangupCauseToOutcome(hangupCause?: string): string {
   if (["USER_BUSY"].includes(normalized)) {
     return "busy";
   }
-  if (["NO_ANSWER", "NO_USER_RESPONSE", "CALL_REJECTED"].includes(normalized)) {
+  if (["NO_ANSWER", "NO_USER_RESPONSE", "CALL_REJECTED", "ALLOTTED_TIMEOUT"].includes(normalized)) {
     return "not_answered";
   }
   return "failed";

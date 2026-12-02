@@ -16,7 +16,11 @@ export function resolveCustomerHangupOutcome(input: {
   if (normalized === "USER_BUSY") {
     return "busy";
   }
-  if (["NO_ANSWER", "NO_USER_RESPONSE", "CALL_REJECTED", "ORIGINATOR_CANCEL"].includes(normalized)) {
+  if (
+    ["NO_ANSWER", "NO_USER_RESPONSE", "CALL_REJECTED", "ORIGINATOR_CANCEL", "ALLOTTED_TIMEOUT"].includes(
+      normalized
+    )
+  ) {
     return "not_answered";
   }
   return "failed";

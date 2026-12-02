@@ -15,7 +15,8 @@ export const updateSystemSettingsSchema = z.object({
   contactRetryDelaySeconds: z.number().int().min(0).max(604_800),
   callHistoryExportMaxRows: z.number().int().min(100).max(250_000),
   callLogRetentionDays: z.number().int().min(1).max(3650),
-  callRecordingRetentionDays: z.number().int().min(1).max(3650),
+  callRecordingRetentionDays: z.number()
+  .int().min(1).max(3650),
   pcapRetentionDays: z.number().int().min(1).max(365),
   retentionEnabled: z.boolean(),
   pcapCaptureEnabled: z.boolean(),

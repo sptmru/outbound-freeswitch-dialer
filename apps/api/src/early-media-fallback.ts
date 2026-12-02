@@ -1,5 +1,5 @@
 import type { AppConfig } from "./config.js";
-import { sendFreeSwitchApiCommand } from "./esl.js";
+import { CUSTOMER_ANSWER_TIMEOUT_SECONDS, sendFreeSwitchApiCommand } from "./esl.js";
 
 interface Logger {
   info: (value: unknown, message?: string) => void;
@@ -18,6 +18,7 @@ interface FallbackState {
   answerHookInstalled: boolean;
   calleeMediaDetected: boolean;
   customerLegUuid: string | null;
+  deadline: number | null;
   fallbackActive: boolean;
   operation: Promise<void>;
   terminated: boolean;
@@ -26,6 +27,7 @@ interface FallbackState {
 
 interface ControllerDependencies {
   clearTimer?: (timer: Timer) => void;
+  now?: () => number;
   sendApiCommand?: SendApiCommand;
   setTimer?: (callback: () => void, delayMilliseconds: number) => Timer;
 }
@@ -44,11 +46,11 @@ export function createEarlyMediaFallbackController(
   dependencies: ControllerDependencies = {}
 ): EarlyMediaFallbackController {
   const clearTimer = dependencies.clearTimer ?? clearTimeout;
+  const now = dependencies.now ?? (() => performance.now());
   const sendApiCommand = dependencies.sendApiCommand ?? sendFreeSwitchApiCommand;
   const setTimer = dependencies.setTimer ?? setTimeout;
   const states = new Map<string, FallbackState>();
   const pendingOperations = new Set<Promise<void>>();
-  const tonePath = `tone_stream://${config.FREESWITCH_RINGBACK_TONE};loops=-1`;
 
   const track = (operation: Promise<void>) => {
     pendingOperations.add(operation);
@@ -91,19 +93,28 @@ export function createEarlyMediaFallbackController(
   };
 
   const scheduleInspection = (callId: string, state: FallbackState, delayMilliseconds: number) => {
-    if (state.timer || state.calleeMediaDetected || state.terminated) {
+    if (state.timer || state.deadline === null || state.calleeMediaDetected || state.terminated) {
       return;
     }
-    state.timer = setTimer(() => {
-      state.timer = null;
-      inspectMedia(callId, state);
-    }, delayMilliseconds);
+    state.timer = setTimer(
+      () => {
+        state.timer = null;
+        inspectMedia(callId, state);
+      },
+      Math.max(0, Math.min(delayMilliseconds, state.deadline - now()))
+    );
     state.timer.unref?.();
   };
 
   const inspectMedia = (callId: string, state: FallbackState) => {
     enqueue(state, async () => {
       if (state.terminated || state.calleeMediaDetected) {
+        return;
+      }
+      if (state.deadline !== null && now() >= state.deadline) {
+        // Yield the originate loop to FreeSWITCH's own pre-answer timer.
+        // This only stops playback, even if a SIP answer is already in flight.
+        await stopFallbackNow(callId, state, "customer_answer_deadline");
         return;
       }
       if (!state.agentLegUuid || !state.customerLegUuid) {
@@ -139,13 +150,16 @@ export function createEarlyMediaFallbackController(
             );
             state.answerHookInstalled = true;
           }
-          if (state.terminated) {
+          const remaining = Math.floor((state.deadline ?? 0) - now());
+          if (state.terminated || remaining <= 0) {
             return;
           }
           // uuid_displace only replaces existing write frames. A trunk that advertises
           // early media but sends zero RTP leaves it with no frames to replace, so use
-          // playback through uuid_broadcast to create browser-bound media actively.
-          await runApiCommand(`uuid_broadcast ${agentLegUuid} ${tonePath} aleg`);
+          // bounded playback to create browser-bound media. The file's own
+          // millisecond limit also applies if ESL disconnects during playback.
+          const tonePath = `{timeout=${remaining}}tone_stream://${config.FREESWITCH_RINGBACK_TONE};loops=-1`;
+          await runApiCommand(`uuid_broadcast ${agentLegUuid} playback::${tonePath} aleg`);
           state.fallbackActive = true;
           logger.info(
             { agentLegUuid, callId, delayMilliseconds: config.FREESWITCH_EARLY_MEDIA_FALLBACK_DELAY_MS },
@@ -188,7 +202,7 @@ export function createEarlyMediaFallbackController(
 
     let state = states.get(callId);
     const relevantStartEvent =
-      (eventName === "CHANNEL_CREATE" || eventName === "CHANNEL_PROGRESS_MEDIA") &&
+      ["CHANNEL_CREATE", "CHANNEL_PROGRESS", "CHANNEL_PROGRESS_MEDIA"].includes(eventName) &&
       (legType === "agent" || legType === "customer");
     if (!state && !relevantStartEvent) {
       return;
@@ -199,6 +213,7 @@ export function createEarlyMediaFallbackController(
         answerHookInstalled: false,
         calleeMediaDetected: false,
         customerLegUuid: null,
+        deadline: null,
         fallbackActive: false,
         operation: Promise.resolve(),
         terminated: false,
@@ -215,8 +230,9 @@ export function createEarlyMediaFallbackController(
     }
     if (
       legType === "customer" &&
-      (eventName === "CHANNEL_CREATE" || eventName === "CHANNEL_PROGRESS_MEDIA")
+      ["CHANNEL_CREATE", "CHANNEL_PROGRESS", "CHANNEL_PROGRESS_MEDIA"].includes(eventName)
     ) {
+      state.deadline ??= now() + CUSTOMER_ANSWER_TIMEOUT_SECONDS * 1000;
       scheduleInspection(callId, state, config.FREESWITCH_EARLY_MEDIA_FALLBACK_DELAY_MS);
     }
 

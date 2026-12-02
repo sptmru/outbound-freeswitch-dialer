@@ -52,8 +52,8 @@ export async function cleanupFixture(config, { onPoolError } = {}) {
   ).rows[0].id;
   const sessionId = (
     await pool.query(
-      `insert into agent_desk_sessions(agent_id,campaign_id,binding_generation,sip_username,expires_at,ready,verified_endpoint,verified_generation,verified_at)
-    values($1,$2,1,$3,clock_timestamp()+interval '1 hour',true,'sip:fixture@127.0.0.1',1,clock_timestamp()) returning id`,
+      `insert into agent_desk_sessions(agent_id,campaign_id,binding_generation,sip_username,expires_at,ready,verified_endpoint,verified_generation,verified_at,actor_auth_version)
+    values($1,$2,1,$3,clock_timestamp()+interval '1 hour',true,'sip:fixture@127.0.0.1',1,clock_timestamp(),1) returning id`,
       [agentId, campaignId, randomUUID()]
     )
   ).rows[0].id;

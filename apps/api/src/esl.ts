@@ -106,6 +106,8 @@ export async function originateSupervisorEavesdrop(
   };
 }
 
+export const CUSTOMER_ANSWER_TIMEOUT_SECONDS = 45;
+
 export function buildAgentBridgeOriginateCommand(
   config: AppConfig,
   input: OriginateAgentBridgeCallInput
@@ -132,7 +134,8 @@ export function buildAgentBridgeOriginateCommand(
     `absolute_codec_string=${TRUNK_ABSOLUTE_CODEC_STRING}`,
     "ignore_early_media=false",
     "media_bug_answer_req=false",
-    "originate_timeout=45",
+    `originate_timeout=${CUSTOMER_ANSWER_TIMEOUT_SECONDS}`,
+    `leg_timeout=${CUSTOMER_ANSWER_TIMEOUT_SECONDS}`,
     ...(config.FREESWITCH_TRUNK_JITTER_BUFFER_MSEC === "off"
       ? []
       : [

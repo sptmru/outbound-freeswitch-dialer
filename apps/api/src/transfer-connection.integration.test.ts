@@ -112,17 +112,97 @@ async function fixture(inbound: boolean, lateAccept = false) {
   }
   return { ...f, c, root, agent, t, ops, resolve, finishRestores };
 }
-for (const inbound of [true, false])
+for (const scenario of ["inbound", "outbound", "outbound INVITE becomes uncertain"] as const)
   test(
-    `G02.1/G02.4 ${inbound ? "inbound" : "outbound"} handover and source cleanup are distinct fenced boundaries`,
+    `G02.1/G02.4 ${scenario} handover and source cleanup are distinct fenced boundaries`,
     options,
     async () => {
-      const f = await fixture(inbound);
+      const f = await fixture(scenario === "inbound");
       try {
         const ops = await f.ops();
         assert.equal(ops.length, 5);
         await prepareTransferCommands(f.pool, f.root.id);
         assert.equal((await f.ops()).length, 5);
+        if (scenario === "outbound INVITE becomes uncertain") {
+          await f.pool.query(
+            "insert into call_execution_attempts(operation_id,owner_id,backend_pid,replica,seat) values($1,$2,pg_backend_pid(),0,0)",
+            [f.root.id, randomUUID()]
+          );
+          await f.pool.query("update call_operations set state='uncertain' where id=$1", [f.root.id]);
+          await f.pool.query("update agent_call_slots set state='uncertain' where agent_id=$1", [f.agent]);
+          const intent = f.root.request.intent as Record<string, string>;
+          const actor = { agentId: f.agent, userId: String(f.root.request.actorUserId), authVersion: 1 };
+          const input = {
+            callId: f.c.callId,
+            operationId: f.root.id,
+            deskSessionId: intent.deskSessionId!,
+            bindingGeneration: intent.bindingGeneration!,
+            legUuid: f.root.target_uuid!,
+            dialogId: randomUUID()
+          };
+          assert.equal(
+            await authorizeServiceInvite(f.pool, actor, { ...input, bindingGeneration: "2" }),
+            false
+          );
+          // Only the authorization connection sees the clock cross the immutable operation deadline.
+          const expiredClock = new pg.Pool({
+            ...databaseConfig(testDatabaseUrl(), f.schema),
+            options: `-c search_path=${f.schema},pg_catalog`
+          });
+          try {
+            await f.pool.query(
+              `create function clock_timestamp() returns timestamptz language sql as
+               $$ select deadline_at+interval '1 second' from call_operations where id='${f.root.id}' $$`
+            );
+            await f.pool.query("update agent_desk_sessions set verified_at=$2 where id=$1", [
+              input.deskSessionId,
+              f.root.deadline_at
+            ]);
+            assert.equal(
+              await authorizeServiceInvite(expiredClock, actor, input),
+              false,
+              "expired execution deadline"
+            );
+          } finally {
+            await expiredClock.end();
+            await f.pool.query("update agent_desk_sessions set verified_at=clock_timestamp() where id=$1", [
+              input.deskSessionId
+            ]);
+          }
+          await f.pool.query(
+            "update agent_desk_sessions set ready=false,revoked_at=clock_timestamp() where id=$1",
+            [input.deskSessionId]
+          );
+          assert.equal(await authorizeServiceInvite(f.pool, actor, input), false, "revoked recipient");
+          await f.pool.query("update agent_desk_sessions set ready=true,revoked_at=null where id=$1", [
+            input.deskSessionId
+          ]);
+          assert.equal(
+            await authorizeServiceInvite(f.pool, actor, input),
+            true,
+            "same sent INVITE while slot is uncertain"
+          );
+          await settleTransferConnection(f.pool, f.root.id);
+          assert.equal(
+            (await f.pool.query("select state from call_transfers where id=$1", [f.t.transfer!.id])).rows[0]
+              .state,
+            "uncertain"
+          );
+          assert.equal(
+            await authorizeServiceInvite(f.pool, actor, input),
+            true,
+            "same dialog retry while transfer is uncertain"
+          );
+          assert.equal(
+            await authorizeServiceInvite(f.pool, actor, { ...input, dialogId: randomUUID() }),
+            false,
+            "foreign dialog"
+          );
+          assert.equal(
+            (await f.pool.query("select agent_id from calls where id=$1", [f.c.callId])).rows[0].agent_id,
+            f.agentId
+          );
+        }
         for (const o of ops) if (o.request.transferAction !== "bridge") await f.resolve(o);
         await settleTransferConnection(f.pool, f.root.id);
         assert.equal(
@@ -184,6 +264,43 @@ for (const inbound of [true, false])
             .state,
           "active"
         );
+        assert.equal(
+          (
+            await f.pool.query(
+              "select count(*)::int as count from call_events where call_id=$1 and event_type='transfer_handover'",
+              [f.c.callId]
+            )
+          ).rows[0].count,
+          1
+        );
+        if (scenario === "outbound INVITE becomes uncertain") {
+          const dialog = (
+            await f.pool.query("select dialog_id from service_invite_dialogs where operation_id=$1", [
+              f.root.id
+            ])
+          ).rows[0].dialog_id;
+          const intent = f.root.request.intent as Record<string, string>;
+          assert.equal(
+            await authorizeServiceInvite(
+              f.pool,
+              {
+                agentId: f.agent,
+                userId: String(f.root.request.actorUserId),
+                authVersion: 1
+              },
+              {
+                callId: f.c.callId,
+                operationId: f.root.id,
+                deskSessionId: intent.deskSessionId!,
+                bindingGeneration: intent.bindingGeneration!,
+                legUuid: f.root.target_uuid!,
+                dialogId: dialog
+              }
+            ),
+            false,
+            "closed transfer cannot reopen the dialog"
+          );
+        }
         assert.equal(
           (
             await f.pool.query(

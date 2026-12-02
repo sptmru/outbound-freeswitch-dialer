@@ -62,16 +62,21 @@ export function ActiveCall({
   };
   const dropEligibility = activeCall.actions?.dropVoicemail ?? unavailableAction;
   const dtmfEligibility = activeCall.actions?.sendDtmf ?? unavailableAction;
-  const browserAudioCopy =
-    activeCall.status !== "bridged"
+  const browserAudioUnavailable =
+    softphone.audioPlaybackState === "unavailable" ||
+    (activeCall.status === "bridged" &&
+      desk.coordination &&
+      softphone.callState === "none" &&
+      !softphone.deskSession?.ready);
+  const browserAudioCopy = browserAudioUnavailable
+    ? "Browser call audio is unavailable"
+    : activeCall.status !== "bridged"
       ? durationLabel
       : softphone.audioPlaybackState === "playing"
         ? "Browser audio playing · customer connected"
-        : softphone.audioPlaybackState === "unavailable"
-          ? "Browser call audio is unavailable"
-          : softphone.audioPlaybackState === "blocked"
-            ? "Browser blocked call audio playback"
-            : "Customer connected · waiting for browser audio";
+        : softphone.audioPlaybackState === "blocked"
+          ? "Browser blocked call audio playback"
+          : "Customer connected · waiting for browser audio";
   return (
     <article aria-busy={controlPending !== null} className="panel active-call">
       <div className="call-status-line">
