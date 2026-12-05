@@ -126,6 +126,7 @@ export async function admitInboundQueue(
             legId: leg,
             route: snapshot,
             audio,
+            earlyMedia: config.early_media_enabled === true,
             deadlineEpoch: deadline.epoch
           };
           const { operation } = await enqueueCallCommand(a, {
@@ -288,7 +289,7 @@ export async function persistInboundQueueEvent(
             "update call_legs set state='answered',answered_at=coalesce(answered_at,$2) where id=$1 and ended_at is null",
             [leg.id, at]
           );
-        if (customer && (event === "CHANNEL_ANSWER" || waiting)) {
+        if (customer && event === "CHANNEL_ANSWER") {
           await db.query(
             "update calls set pstn_answered_at=coalesce(pstn_answered_at,greatest(arrived_at,$2)),answered_at=coalesce(answered_at,greatest(arrived_at,$2)) where id=$1",
             [callId, at]
@@ -338,7 +339,7 @@ export async function persistInboundQueueEvent(
           ).rows[0];
           if (winner) {
             await db.query(
-              "update calls set state='agent_connected',agent_id=$2,agent_connected_at=greatest(arrived_at,coalesce(pstn_answered_at,arrived_at),$3),queue_exited_at=coalesce(queue_exited_at,$3) where id=$1",
+              "update calls set state='agent_connected',agent_id=$2,agent_connected_at=greatest(arrived_at,$3),queue_exited_at=coalesce(queue_exited_at,$3) where id=$1",
               [callId, winner.agent_id, at]
             );
             await db.query(
@@ -370,7 +371,7 @@ export async function persistInboundQueueEvent(
               ).rows[0]
             : null;
           const fallbackReason = call.fallback_started_at
-            ? headers["variable_sip_hangup_disposition"] === "recv_bye"
+            ? headers["variable_sip_hangup_disposition"] === "recv_bye" || canceled
               ? "caller_hung_up_during_fallback"
               : headers["hangup-cause"] === "ALLOTTED_TIMEOUT"
                 ? "no_answer_deadline"
@@ -455,7 +456,8 @@ export function inboundWaitingCommand(op: DurableCommand) {
   );
   const audio = op.request.audio as string;
   assert.ok(audio === "tone" || (safePath.test(audio) && !audio.split("/").includes("..")));
-  return `uuid_transfer ${op.target_uuid} inbound_wait:${op.id}:${op.request.deadlineEpoch}:${audio}:${op.request.fallbackGuardSeconds ?? 0} XML inbound-wait`;
+  const early = op.request.earlyMedia === true ? ":early" : "";
+  return `uuid_transfer ${op.target_uuid} inbound_wait:${op.id}:${op.request.deadlineEpoch}:${audio}:${op.request.fallbackGuardSeconds ?? 0}${early} XML inbound-wait`;
 }
 async function waitingResolution(op: DurableCommand, db: pg.PoolClient) {
   const job = (
@@ -511,7 +513,8 @@ export function createInboundQueueCoordinator(
   checkpoint?: (
     point: "before-insert" | "after-commit" | "after-admission-commit",
     uuid?: string
-  ) => Promise<void>
+  ) => Promise<void>,
+  startCapture?: (callId: string) => void
 ) {
   const driver = createCommandDriver({
     ...esl,
@@ -575,6 +578,7 @@ export function createInboundQueueCoordinator(
       },
       async afterImport(row) {
         if (row.terminalUs !== null) return;
+        startCapture?.(row.uuid);
         const ended = (await pool.query("select ended_at from calls where id=$1", [row.uuid])).rows[0]
           ?.ended_at;
         if (ended) return;

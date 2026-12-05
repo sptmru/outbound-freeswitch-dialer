@@ -14,6 +14,7 @@ import { lifecycleRecoveryRuntime } from "./lifecycle-recovery-runtime.js";
 import { nativeCallControlExecutor } from "./native-call-control.js";
 import { supervisorExecutor } from "./supervisor-coordination.js";
 import { transferConnectionExecutor } from "./transfer-connection.js";
+import { startInboundCallPcapCapture, type PcapLogger } from "./pcap-capture.js";
 
 export async function checkCoordinationConfiguration(pool: pg.Pool, config: AppConfig) {
   if (
@@ -68,7 +69,7 @@ export async function checkCoordinationDependencies(pool: pg.Pool, config: AppCo
   return command;
 }
 
-export async function createCallCoordinationRuntime(pool: pg.Pool, config: AppConfig) {
+export async function createCallCoordinationRuntime(pool: pg.Pool, config: AppConfig, logger?: PcapLogger) {
   const {
     rows: [marker]
   } = await pool.query<{ ready: boolean }>(
@@ -94,12 +95,17 @@ export async function createCallCoordinationRuntime(pool: pg.Pool, config: AppCo
       outbound,
       supervisor,
       controls: nativeCallControlExecutor(pool, executor, endpoint),
-      connection: inboundConnectionExecutor(pool, executor, endpoint),
+      connection: inboundConnectionExecutor(pool, executor, endpoint, true),
       transfer: transferConnectionExecutor(pool, executor, endpoint),
-      recovery: lifecycleRecoveryRuntime(pool, executor, config.FREESWITCH_INGRESS_SOCKET, endpoint, config, {
-        outbound,
-        supervisor
-      }),
+      recovery: lifecycleRecoveryRuntime(
+        pool,
+        executor,
+        config.FREESWITCH_INGRESS_SOCKET,
+        endpoint,
+        config,
+        { outbound, supervisor },
+        (callId) => void startInboundCallPcapCapture(pool, config, callId, logger)
+      ),
       startDispatcher: (report: (error: unknown) => void) => startInboundOfferDispatcher(pool, report),
       close: () => executor.close()
     };

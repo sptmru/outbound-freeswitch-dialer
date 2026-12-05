@@ -59,9 +59,10 @@ async function startCallCapture(callId: string): Promise<SupervisorResult> {
     return { status: 200, body: { callId, running: true } };
   }
   const filePath = rawCapturePath(callId);
-  if ((await exists(filePath)) || (await exists(capturePath(callId)))) {
-    throw new Error("A PCAP file already exists for this call");
-  }
+  // A supervisor restart can leave partial raw data. Preserve it for isolation
+  // on stop; starting tcpdump on this name would truncate the existing trace.
+  if ((await exists(filePath)) || (await exists(capturePath(callId))))
+    return { status: 200, body: { callId, running: false } };
   let capture: Awaited<ReturnType<typeof startCapture>>;
   try {
     capture = await startCapture(filePath);

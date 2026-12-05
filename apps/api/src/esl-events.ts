@@ -374,17 +374,18 @@ async function persistFreeSwitchEvent(
   // Native inbound/transfer/coordinated handlers return early. Recording is a
   // customer-leg concern shared by every lifecycle, after its evidence commits.
   const event = frame.headers["event-name"];
-  const waiting =
-    event === "CUSTOM" && frame.headers["event-subclass"] === "outbound_dialer::inbound_waiting_started";
-  if (!waiting && !["CHANNEL_PROGRESS_MEDIA", "CHANNEL_ANSWER", "CHANNEL_BRIDGE"].includes(event)) return;
+  if (!["CHANNEL_PROGRESS_MEDIA", "CHANNEL_ANSWER", "CHANNEL_BRIDGE"].includes(event)) return;
   const callId =
-    frame.headers["variable_outbound_dialer_call_id"] ?? frame.headers["outbound-dialer-call-id"];
+    frame.headers["variable_outbound_dialer_ingress_uuid"] ??
+    frame.headers["variable_outbound_dialer_call_id"] ??
+    frame.headers["outbound-dialer-call-id"];
   const uuid = frame.headers["unique-id"] ?? frame.headers["outbound-dialer-customer-leg-uuid"];
   if (!callId || !isUuid(callId) || !uuid || !isUuid(uuid)) return;
   await startCallRecording(config, pool, {
     callId,
     customerLegUuid: uuid,
-    phase: event === "CHANNEL_PROGRESS_MEDIA" ? "early_media" : "answered"
+    phase: event === "CHANNEL_PROGRESS_MEDIA" ? "early_media" : "answered",
+    bridged: event === "CHANNEL_BRIDGE"
   });
 }
 
@@ -916,7 +917,7 @@ type MediaStartPhase = "early_media" | "answered";
 async function startCallRecording(
   config: AppConfig,
   pool: pg.Pool,
-  input: { callId: string; customerLegUuid: string; phase?: MediaStartPhase },
+  input: { callId: string; customerLegUuid: string; phase?: MediaStartPhase; bridged?: boolean },
   sendApiCommand: FreeSwitchApiCommandSender = sendFreeSwitchApiCommand
 ): Promise<void> {
   const phase = input.phase ?? "answered";
@@ -936,11 +937,15 @@ async function startCallRecording(
         and call_recording_path is null
         and ended_at is null
         and state not in ('completed', 'failed', 'canceled')
+        and (direction='outbound' or ($4 and (
+          agent_connected_at is not null or exists(select 1 from call_participants p
+            where p.call_id=calls.id and p.role='external' and p.connected_at is not null and p.left_at is null)
+        )))
         and exists (select 1 from call_legs l where l.call_id=calls.id
           and l.type='customer' and l.freeswitch_uuid=$3 and l.ended_at is null)
       returning agent_id
     `,
-    [input.callId, recordingPath, input.customerLegUuid]
+    [input.callId, recordingPath, input.customerLegUuid, input.bridged ?? false]
   );
   const call = claimed.rows[0];
   if (!call) {

@@ -63,6 +63,7 @@ describe("per-call PCAP capture control", () => {
           }
         ]);
       }
+      if (sql.includes("set status = 'available'")) return rows([{ call_id: callId }]);
       return rows([]);
     });
     const logger = { info() {}, warn() {}, error() {} };

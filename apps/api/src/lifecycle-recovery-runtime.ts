@@ -22,7 +22,8 @@ export function lifecycleRecoveryRuntime(
   socket: string,
   endpoint: { host: string; port: number; password: string },
   forwarding?: ForwardingConfig,
-  additionalWorkers?: Pick<LifecycleRecoveryWorkers, "outbound" | "supervisor">
+  additionalWorkers?: Pick<LifecycleRecoveryWorkers, "outbound" | "supervisor">,
+  startCapture?: (callId: string) => void
 ) {
   const esl = { ...endpoint, fenced: true };
   const config = {
@@ -36,7 +37,7 @@ export function lifecycleRecoveryRuntime(
     executor,
     {
       ...additionalWorkers,
-      ingress: createInboundQueueCoordinator(pool, socket, command, executor, esl),
+      ingress: createInboundQueueCoordinator(pool, socket, command, executor, esl, undefined, startCapture),
       connection: inboundConnectionExecutor(pool, executor, esl),
       transfer: transferConnectionExecutor(pool, executor, esl),
       fallback: inboundFallbackExecutor(pool, executor, esl, forwarding),

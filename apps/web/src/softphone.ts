@@ -6,9 +6,10 @@ import {
 } from "./desk-session";
 import { watchRecoveredDialog } from "./sip-dialog-recovery";
 import { serviceInviteIdentity, serviceInviteMatches } from "./service-invites";
+import { preferRelayInInboundAnswer } from "./inbound-ice";
 import type { DeskSessionSnapshot } from "./types";
 import { useEffect, useRef, useState } from "react";
-import { Invitation, Registerer, RegistererState, SessionState, UserAgent } from "sip.js";
+import { Invitation, Registerer, RegistererState, SessionState, UserAgent, Web } from "sip.js";
 import { serviceInviteTiming } from "@outbound-dialer/shared";
 import { authorizeServiceInvite, fetchSoftphoneProvisioning, submitBrowserMediaTelemetry } from "./api";
 import {
@@ -358,15 +359,26 @@ export function useSoftphoneRegistration(
       detail: incomingCallLabel,
       error: null
     }));
-    await invitation.accept({
-      sessionDescriptionHandlerOptions: {
-        ...(coordinated ? { iceGatheringTimeout: serviceInviteTiming.iceGatheringTimeoutMs } : {}),
-        constraints: {
-          audio: microphoneConstraints,
-          video: false
+    let stopIceListener: (() => void) | undefined;
+    if (coordinated && invitation.request.getHeader("X-Outbound-Dialer-Invite-Kind") === "inbound") {
+      invitation.delegate = {
+        ...invitation.delegate,
+        onSessionDescriptionHandler(handler) {
+          if (handler instanceof Web.SessionDescriptionHandler)
+            stopIceListener = finishInboundGatheringAfterRelay(handler, isCurrent);
         }
-      }
-    });
+      };
+    }
+    try {
+      await invitation.accept({
+        sessionDescriptionHandlerOptions: {
+          ...(coordinated ? { iceGatheringTimeout: serviceInviteTiming.iceGatheringTimeoutMs } : {}),
+          constraints: { audio: microphoneConstraints, video: false }
+        }
+      });
+    } finally {
+      stopIceListener?.();
+    }
     if (!isCurrent()) {
       await stopInvitation(invitation);
     }
@@ -1103,6 +1115,32 @@ function getPeerConnection(invitation: Invitation): RTCPeerConnection | null {
       }
     | undefined;
   return handler?.peerConnection ?? null;
+}
+
+function finishInboundGatheringAfterRelay(handler: Web.SessionDescriptionHandler, isCurrent: () => boolean) {
+  const pc = handler.peerConnection;
+  const getDescription = handler.getDescription.bind(handler);
+  handler.getDescription = async (...args) => {
+    handler.getDescription = getDescription;
+    const description = await getDescription(...args);
+    return { ...description, body: preferRelayInInboundAnswer(description.body) };
+  };
+  let grace: number | undefined;
+  const candidate = (event: RTCPeerConnectionIceEvent) => {
+    // FreeSWITCH uses the candidates in this SDP answer. Keep the existing
+    // budget when there is no relay. Give the browser a short window to
+    // surface other relay allocations, then release the SDP answer.
+    if (grace === undefined && event.candidate?.type === "relay" && event.candidate.protocol === "udp") {
+      grace = window.setTimeout(() => {
+        if (isCurrent() && pc?.iceGatheringState === "gathering") handler.iceGatheringComplete();
+      }, 200);
+    }
+  };
+  pc?.addEventListener("icecandidate", candidate);
+  return () => {
+    pc?.removeEventListener("icecandidate", candidate);
+    window.clearTimeout(grace);
+  };
 }
 
 function stopBrowserRingbackOnRemoteAudio(track: MediaStreamTrack, stopBrowserRingback: () => void) {

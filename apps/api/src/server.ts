@@ -148,7 +148,7 @@ app.get("/", async () => ({
 
 async function start() {
   await runMigrations(pool);
-  coordination = await createCallCoordinationRuntime(pool, config);
+  coordination = await createCallCoordinationRuntime(pool, config, app.log);
   registerDashboardRoutes(
     app,
     config,

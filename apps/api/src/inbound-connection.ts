@@ -327,9 +327,10 @@ export async function settleInboundConnection(pool: pg.Pool, rootId: string) {
 export function inboundConnectionExecutor(
   pool: pg.Pool,
   executor: CallExecutor,
-  esl: { host: string; port: number; password: string }
+  esl: { host: string; port: number; password: string },
+  pollMedia = false
 ) {
-  const absent = async (uuid: string) =>
+  const command = async (value: string) =>
     (
       await sendFreeSwitchApiCommand(
         {
@@ -337,10 +338,45 @@ export function inboundConnectionExecutor(
           FREESWITCH_ESL_PORT: esl.port,
           FREESWITCH_ESL_PASSWORD: esl.password
         } as AppConfig,
-        `uuid_exists ${uuid}`,
-        1000
+        value,
+        500
       )
-    ).body.trim() === "false";
+    ).body.trim();
+
+  const absent = async (uuid: string) => (await command(`uuid_exists ${uuid}`)) === "false";
+
+  async function bridgeCanRun(root: DurableCommand, bridgeId: string) {
+    if (!/transport=wss?/i.test(String(root.request.endpoint))) return true;
+    const uuid = String(root.request.agentUuid);
+    assert.match(uuid, ingressUuid);
+    do {
+      const state = (
+        await pool.query(
+          `select o.state,c.ended_at,l.ended_at as leg_ended,o.deadline_at<=clock_timestamp() as expired
+           from call_operations o join calls c on c.id=o.call_id
+           join call_legs l on l.call_id=c.id and l.freeswitch_uuid=$2
+           where o.id=$1 and c.id=$3`,
+          [bridgeId, uuid, root.call_id]
+        )
+      ).rows[0];
+      // Let the executor revalidate terminal or expired work and reconcile
+      // already-sent commands. Only an unstarted bridge waits on media.
+      if (!state || state.state !== "pending" || state.ended_at || state.leg_ended || state.expired)
+        return true;
+      try {
+        await command(`uuid_set_media_stats ${uuid}`);
+        const received = Number(await command(`uuid_getvar ${uuid} rtp_audio_in_media_packet_count`));
+        // On this DTLS-SRTP leg the switch drops audio during negotiation.
+        // A decoded inbound media packet proves the parked leg can carry audio.
+        if (received > 0) return true;
+      } catch {
+        // A failed probe supplies no readiness evidence. Keep the durable
+        // deadline and the existing cancellation/cleanup path.
+      }
+      if (pollMedia) await delay(80);
+    } while (pollMedia);
+    return false;
+  }
   const driver = createCommandDriver({
     ...esl,
     buildCommand: inboundConnectionCommand,
@@ -383,6 +419,7 @@ export function inboundConnectionExecutor(
       ).rows[0];
       if (!x || x.settled_at) return;
       for (const id of [x.operation_id, x.bridge_operation_id, x.guard_operation_id]) {
+        if (id === x.bridge_operation_id && !(await bridgeCanRun(root, id))) break;
         const result = await executor.run(id, "normal", driver);
         if (result.status !== "terminal" || result.operation.state !== "succeeded") break;
       }

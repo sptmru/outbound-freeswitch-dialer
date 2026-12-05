@@ -66,6 +66,7 @@ function queueSnapshot(row: pg.QueryResultRow, state: pg.QueryResultRow): Inboun
     waitingRecordingId: row.waiting_audio_id,
     noAnswerFlowVersionId: row.no_answer_flow_version_id,
     configuration: {
+      earlyMediaEnabled: row.early_media_enabled,
       offerTimeoutMs: row.offer_timeout_ms,
       queueTimeoutMs: row.queue_timeout_ms,
       connectTimeoutMs: row.connect_timeout_ms,
@@ -216,20 +217,21 @@ async function saveQueue(db: pg.PoolClient, id: string | null, input: SaveInboun
     c.transferTimeoutMs,
     c.maxWaitingCalls,
     c.overflowPolicy,
-    c.overflowFlowVersionId
+    c.overflowFlowVersionId,
+    c.earlyMediaEnabled ?? false
   ];
   return (
     id
       ? await db.query(
           `update inbound_queues set campaign_id=$1,name=$2,waiting_audio_id=$3,no_answer_flow_version_id=$4,
     offer_timeout_ms=$5,queue_timeout_ms=$6,connect_timeout_ms=$7,transfer_timeout_ms=$8,max_waiting_calls=$9,
-    overflow_policy=$10,overflow_flow_version_id=$11 where id=$12 returning *`,
+    overflow_policy=$10,overflow_flow_version_id=$11,early_media_enabled=$12 where id=$13 returning *`,
           [...values, id]
         )
       : await db.query(
           `insert into inbound_queues(campaign_id,name,waiting_audio_id,no_answer_flow_version_id,
-    offer_timeout_ms,queue_timeout_ms,connect_timeout_ms,transfer_timeout_ms,max_waiting_calls,overflow_policy,overflow_flow_version_id)
-    values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning *`,
+    offer_timeout_ms,queue_timeout_ms,connect_timeout_ms,transfer_timeout_ms,max_waiting_calls,overflow_policy,overflow_flow_version_id,early_media_enabled)
+    values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning *`,
           values
         )
   ).rows[0];

@@ -294,14 +294,17 @@ async function markTerminalRecordingsWithoutPath(
   const result = await pool.query(
     `
       with candidates as (
-        select id, (
+        select id, case when direction='inbound' then (
+          agent_connected_at is not null or exists(select 1 from call_participants p
+            where p.call_id=calls.id and p.role='external' and p.connected_at is not null)
+        ) else (
           pstn_answered_at is not null or answered_at is not null
           or exists (select 1 from call_legs l where l.call_id=calls.id
             and l.type='customer' and l.answered_at is not null)
           or exists (select 1 from call_events e where e.call_id=calls.id
             and e.customer_leg_uuid is not null
             and e.freeswitch_event_name in ('CHANNEL_PROGRESS_MEDIA','CHANNEL_ANSWER','CHANNEL_BRIDGE'))
-        ) as expected
+        ) end as expected
         from calls
         where call_recording_enabled = true
           and call_recording_status = 'pending'

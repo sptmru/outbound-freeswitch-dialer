@@ -11,10 +11,10 @@ imports do not change an existing call's policy.
 
 - Outbound starts on confirmed customer `CHANNEL_PROGRESS_MEDIA`, `CHANNEL_ANSWER`
   or `CHANNEL_BRIDGE`. The existing early-media policy is preserved.
-- Inbound starts on confirmed customer answer, including answered queue waiting,
-  waiting audio, fallback audio and external conversation. Pre-answer ingress and
-  rejected/pre-media calls have no required recording segment. The durable waiting
-  event is an additional startup opportunity if the earlier answer preceded import.
+- Inbound starts on the confirmed customer bridge to an agent or an answered
+  external destination. Queue waiting, including answered waiting, and fallback
+  prompts play before recording starts. The customer SIP answer and agent
+  connection are recorded as independent timestamps.
 - Recording dispatch follows committed lifecycle evidence, including the specialized
   inbound, coordinated outbound and transfer handlers. It validates the concrete
   UUID against the live `customer` row in `call_legs`; agent, supervisor, external,
@@ -35,13 +35,13 @@ The finalizer waits for a terminal call and customer-leg cleanup before inspecti
 its file. It retains claim-token fencing, stale-claim recovery and one finalization
 event. Owner changes cannot change the path or campaign.
 
-For enabled terminal calls with no path, persisted customer answer/early-media/
-bridge evidence distinguishes a required missing recording (`failed`,
+For enabled terminal calls with no path, the outbound customer media evidence or
+the inbound agent/external bridge evidence distinguishes a required missing recording (`failed`,
 `call_recording_integrity_failed`) from no eligible customer media (`disabled`,
 `call_recording_not_applicable`, no failure reason). Here `disabled` describes media
-availability; the frozen `call_recording_enabled` policy remains unchanged. Queued
-abandonment before answer is not a failure; abandonment during answered waiting
-requires a recording under this policy. Missing, empty or corrupt expected output
+availability. The frozen `call_recording_enabled` policy remains unchanged. A
+call ending during queue waiting has no required inbound recording. Missing,
+empty or corrupt expected output
 remains a genuine failure, even if the call itself failed or media was interrupted.
 Historical failure rows are not rewritten automatically.
 
@@ -78,7 +78,7 @@ verify playable PCM, marked content and idempotent finalization.
 The FS runners reuse isolated product-entrypoint E02/G02 and D04/F04 fixtures. They
 start recording through the product ESL adapter, check one customer media bug and
 one startup event, retain WAV files, and decode marked windows before/after A-B-A
-transfers and waiting/external conversation. Both inbound and outbound transfers
+transfers and during external conversation. Both inbound and outbound transfers
 are covered. Source initialization and Desk endpoint verification retain the
 explicit fixture boundaries of those runners. No browser/provider/deployment or
 production acceptance is implied.

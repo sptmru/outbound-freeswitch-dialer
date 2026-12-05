@@ -23,6 +23,7 @@ import { VoicemailUpload } from "../recordings/voicemail-upload";
 import { deleteInbound, loadInbound, saveInbound, type Resources } from "./inbound-api";
 
 export const queueDefaults: InboundQueueConfiguration = {
+  earlyMediaEnabled: false,
   offerTimeoutMs: 15000,
   queueTimeoutMs: 60000,
   connectTimeoutMs: 10000,
@@ -499,6 +500,18 @@ function InboundEditor({
                         {audioSelect(queue.waitingRecordingId, (id) =>
                           setQueue({ ...queue, waitingRecordingId: id })
                         )}
+                      </Field>
+                      <Field label="Play waiting audio before answering">
+                        <input
+                          type="checkbox"
+                          checked={queue.configuration.earlyMediaEnabled ?? false}
+                          onChange={(e) =>
+                            setQueue({
+                              ...queue,
+                              configuration: { ...queue.configuration, earlyMediaEnabled: e.target.checked }
+                            })
+                          }
+                        />
                       </Field>
                       <Field label="No-answer flow">
                         {flowSelect(queue.noAnswerFlowVersionId, (id) =>

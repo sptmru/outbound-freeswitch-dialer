@@ -7,7 +7,12 @@ import { __testing as metrics } from "./metrics.js";
 import { runMigrations } from "./db.js";
 import { importIngressRecord } from "./inbound-ingress.js";
 import type { IngressRecord } from "./ingress-journal.js";
-import { admitInboundQueue, readInboundQueue, persistInboundQueueEvent } from "./inbound-queue.js";
+import {
+  admitInboundQueue,
+  inboundWaitingCommand,
+  readInboundQueue,
+  persistInboundQueueEvent
+} from "./inbound-queue.js";
 import { withCallAdmission } from "./call-admission.js";
 import { deleteRecording } from "./dashboard/recordings.js";
 import { prepareAutoNext } from "./auto-next.js";
@@ -113,6 +118,55 @@ async function fixture() {
     }
   };
 }
+test("Early queue media does not count as customer answer or start the recorder", options, async () => {
+  const f = await fixture();
+  try {
+    await f.pool.query("update campaigns set call_recording_enabled=true where id=$1", [f.campaign]);
+    const row = await f.seed({
+      routeData: Buffer.from(JSON.stringify({ early_media_enabled: true })).toString("base64url")
+    });
+    const wait = await admitInboundQueue(f.pool, row.uuid);
+    assert.ok(wait);
+    assert.match(inboundWaitingCommand(wait), /:tone:0:early XML inbound-wait$/);
+    const headers = {
+      variable_outbound_dialer_ingress_uuid: row.uuid,
+      variable_outbound_dialer_call_id: row.uuid,
+      "unique-id": row.uuid
+    };
+    const snapshot = async () =>
+      (
+        await f.pool.query(
+          "select pstn_answered_at,agent_connected_at,call_recording_status from calls where id=$1",
+          [row.uuid]
+        )
+      ).rows[0];
+    await events.persistFreeSwitchEvent({} as AppConfig, f.pool, {
+      headers: { ...headers, "event-name": "CHANNEL_PROGRESS_MEDIA" },
+      body: ""
+    });
+    await persistInboundQueueEvent(f.pool, {
+      ...headers,
+      "event-name": "CUSTOM",
+      "event-subclass": "outbound_dialer::inbound_waiting_started",
+      "outbound-dialer-operation-id": wait.id
+    });
+    assert.deepEqual(await snapshot(), {
+      pstn_answered_at: null,
+      agent_connected_at: null,
+      call_recording_status: "pending"
+    });
+    await events.persistFreeSwitchEvent({} as AppConfig, f.pool, {
+      headers: { ...headers, "event-name": "CHANNEL_ANSWER" },
+      body: ""
+    });
+    const answered = await snapshot();
+    assert.ok(answered.pstn_answered_at);
+    assert.equal(answered.agent_connected_at, null);
+    assert.equal(answered.call_recording_status, "pending");
+  } finally {
+    await f.cleanup();
+  }
+});
 test(
   "inbound journey keeps the SIP answer and terminal RTP on exact customer and transfer legs",
   options,

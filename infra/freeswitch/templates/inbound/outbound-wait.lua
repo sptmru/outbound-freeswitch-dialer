@@ -23,9 +23,14 @@ session:execute("sched_hangup", tostring(guard) .. " ALLOTTED_TIMEOUT")
 session:setVariable("outbound_dialer_call_id", uuid)
 session:setVariable("outbound_dialer_wait_operation", operation)
 if not session:ready() then return end
-session:answer()
+if argv[5] == "early" then
+  session:execute("pre_answer")
+else
+  session:answer()
+end
 if not session:ready() then return end
 if commandJob and not api:execute("lua", freeswitch.getGlobalVariable("conf_dir") .. "/scripts/outbound-command.lua producer " .. commandCore .. " " .. commandJob .. " " .. operation .. " started"):match("^%+OK") then session:hangup("NORMAL_TEMPORARY_FAILURE"); return end
 session:execute("event", "Event-Name=CUSTOM,Event-Subclass=outbound_dialer::inbound_waiting_started,Outbound-Dialer-Call-ID=" .. uuid .. ",Outbound-Dialer-Operation-ID=" .. operation .. ",Outbound-Dialer-Customer-Leg-UUID=" .. uuid)
-if audio == "tone" then audio = "tone_stream://%(1000,0,440)" end
+session:setVariable("playback_terminators", "none")
+if audio == "tone" then audio = "tone_stream://%(400,200,400,450);%(400,2000,400,450)" end
 session:execute("endless_playback", audio)

@@ -20,6 +20,13 @@ The API's immediate start path and the pending-capture finalizer can observe the
 
 The initial capture filter is generated from the configured internal/external SIP, TLS/WSS, and RTP ports. It is not accepted as free-form UI or environment input. The final file keeps unencrypted SIP packets matching the call's SIP `Call-ID` values and UDP packets on the call's exact local media ports. Shared encrypted TLS/WSS signaling is intentionally omitted because it cannot be safely attributed from packet contents. If no persisted media ports or SIP `Call-ID` values are available, the broad capture is deleted and the PCAP is marked failed instead of exposing traffic from overlapping calls. Treat every final capture as production-sensitive even though it is isolated to one call as far as the available signaling and media identifiers allow.
 
+For coordinated inbound calls, the API requests capture at the first live durable
+ingress import. A first INVITE normally precedes the capture. A retransmitted
+INVITE can be included if it arrives after tcpdump starts. A call that terminates
+before the live import can have no capture. A sidecar restart can leave a partial
+raw file. The finalizer isolates that file when the call ends and removes the
+temporary capture.
+
 Prometheus exposes `outbound_dialer_pcap_capture_enabled`, `outbound_dialer_pcap_captures_active`, `outbound_dialer_pcap_capture_failures_window`, `outbound_dialer_pcap_storage_bytes`, and the PCAP retention counter. Grafana shows capture state, active captures, failures, storage, and recent capture lifecycle logs. Its dashboard link opens the application; **Call history** remains the authenticated file catalogue and download surface. Do not add `call_id` labels to Prometheus metrics because per-call labels create unbounded cardinality.
 
 If **Recent PCAP capture events** shows `No data`, verify that Loki has a `service="api"` label and inspect Alloy for Docker discovery errors. The read-only `docker-socket-proxy` must permit both container and network metadata (`CONTAINERS=1`, `NETWORKS=1`) because Alloy computes network labels while discovering container log streams. Keep `POST=0`.

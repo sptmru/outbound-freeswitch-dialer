@@ -52,7 +52,8 @@ defaults when fields are omitted, so clients should submit all intended settings
 - Queue: `name`, immutable `campaignId`, nullable `waitingRecordingId` and
   `noAnswerFlowVersionId`, plus `configuration`: `offerTimeoutMs`, `queueTimeoutMs`,
   `connectTimeoutMs`, `transferTimeoutMs`, `maxWaitingCalls`, `overflowPolicy` and
-  nullable `overflowFlowVersionId`. See [bounds](inbound-routing-schema.md).
+  nullable `overflowFlowVersionId`. The optional `earlyMediaEnabled` defaults to
+  false. See [bounds](inbound-routing-schema.md).
   `overflowPolicy=flow` requires the version; `reject` forbids it. Audio and flow
   references must be active and owned by that campaign. A queue may intentionally
   use an older enabled immutable flow version.
@@ -60,6 +61,22 @@ defaults when fields are omitted, so clients should submit all intended settings
   `definition: { flowTimeoutMs, actions }`. Every PATCH, including rename/disable,
   appends a version. `revision` is that version number and `versionId` is its UUID.
   Merely saving v2 does not move queues from v1; update their explicit version IDs.
+
+In **Inbound routing → Queues**, enable **Play waiting audio before answering**
+to send SIP 183 with SDP after admission. The selected recording or the Australian
+400/200/400/2000 ms ringback then plays on the caller's RTP stream. With this
+setting off, FreeSWITCH answers on admission before playing the same audio. The
+applied queue revision travels with the call. A later edit takes effect on new
+ingress.
+
+In early-media mode, the caller stays provisional until a browser agent can
+carry media or an external forwarding destination answers. Accept reserves the
+agent and shows connection progress. Waiting audio continues during negotiation.
+A caller CANCEL ends the unanswered INVITE. No-answer audio plays in the
+existing signaling state, and a queue deadline or failed forwarding ends the
+call without a final 200 if it was still provisional. Admission overflow
+retains the existing pre-answer capacity refusal. Provider delivery and billing
+for provisional media require separate verification.
 
 A missing row returns 404; stale/missing update revision returns
 `409 revision_conflict`. Reference errors return `queue_unavailable`,

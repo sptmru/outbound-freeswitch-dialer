@@ -23,6 +23,7 @@ test("B01.1 DID/target normalization uses strict phone validation", () => {
 test("B01.1 queue bounds match A06 and preserve independent deadlines", () => {
   const defaults = inboundQueueConfigurationSchema.parse({});
   assert.deepEqual(defaults, {
+    earlyMediaEnabled: false,
     offerTimeoutMs: 15000,
     queueTimeoutMs: 60000,
     connectTimeoutMs: 10000,

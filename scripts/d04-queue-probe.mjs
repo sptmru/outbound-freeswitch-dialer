@@ -301,7 +301,9 @@ try {
     assert.equal(result.final, 200);
     assert.ok(result.bye);
     assert.ok(result.audio.samples >= 1600);
-    assert.ok(result.audio.frequencyHz > 420 && result.audio.frequencyHz < 460, JSON.stringify(result.audio));
+    const ringback = result.rtp.flatMap((packet) => packet.payload.map(decodeUlaw));
+    assertTone(ringback, 400);
+    assertTone(ringback, 450);
     await until(() => checked(async () => Boolean((await call(c.row.uuid)).ended_at)), "customer terminal");
     await recover();
     await clean(c.row.uuid);

@@ -207,7 +207,7 @@ export async function runFallback({
     );
     if (completed.length) {
       const samples = result.rtp.filter((p) => p.type === 0).flatMap((p) => p.payload.map(decodeUlaw));
-      // Last playback segment before hangup/park, independent of the 440 Hz waiting tone.
+      // Last playback segment before hangup/park, independent of queue ringback.
       const tail = samples.slice(-1600);
       assertTone(tail, 660);
     }

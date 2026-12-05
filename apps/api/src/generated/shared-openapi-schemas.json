@@ -504,6 +504,7 @@
     "$id": "InboundQueueConfiguration",
     "type": "object",
     "properties": {
+      "earlyMediaEnabled": { "type": "boolean" },
       "offerTimeoutMs": { "type": "number" },
       "queueTimeoutMs": { "type": "number" },
       "connectTimeoutMs": { "type": "number" },

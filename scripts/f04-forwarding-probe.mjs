@@ -122,8 +122,9 @@ export async function runForwarding({
         () => checked(async () => Boolean((await call(c.row.uuid)).pstn_answered_at)),
         "F04 customer waiting"
       );
-      const recording = await recordingProbe({ pool, callId: c.row.uuid, customerUuid: c.row.uuid, command });
-      await recording?.mark("answered waiting before forwarding", [440]);
+      if (process.env.H02_RECORDINGS === "1")
+        assert.equal((await call(c.row.uuid)).call_recording_path, null, "waiting has no recorder");
+      let recording;
       await until(
         async () =>
           (
@@ -178,6 +179,7 @@ export async function runForwarding({
         );
         await until(() => phone.received.length > 3200, "customer audio at external endpoint");
         assertTone(phone.received.slice(-1600), 440);
+        recording = await recordingProbe({ pool, callId: c.row.uuid, customerUuid: c.row.uuid, command });
         await recording?.mark("connected external conversation", [440, 880]);
         if (scenario === "answered") {
           const previousLimit = await putForwardingLimit(pool, 1);

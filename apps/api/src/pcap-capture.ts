@@ -7,7 +7,7 @@ import { extractPcapFilterSelection, type PcapFilterSelection } from "./pcap-fil
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-type PcapLogger = {
+export type PcapLogger = {
   info: (details: object, message: string) => void;
   warn: (details: object, message: string) => void;
   error: (details: object, message: string) => void;
@@ -19,6 +19,26 @@ type CaptureResponse = {
   fileSizeBytes?: number;
   message?: string;
 };
+
+export async function startInboundCallPcapCapture(
+  pool: pg.Pool,
+  config: AppConfig,
+  callId: string,
+  logger?: PcapLogger
+): Promise<void> {
+  if (!config.PCAP_CAPTURE_ENABLED) return;
+  try {
+    const pending = await pool.query(
+      `insert into call_pcaps(call_id,status)
+       select id,'pending' from calls where id=$1 and direction='inbound' and ended_at is null
+       on conflict (call_id) do nothing returning call_id`,
+      [callId]
+    );
+    if (pending.rowCount) await startCallPcapCapture(pool, config, callId, logger);
+  } catch (error) {
+    logger?.error({ callId, error }, "Inbound PCAP preparation failed; the call will continue");
+  }
+}
 
 export async function startCallPcapCapture(
   pool: pg.Pool,
@@ -99,8 +119,11 @@ export function startPcapCaptureFinalizer(
           select call_pcaps.call_id, call_pcaps.file_path
           from call_pcaps
           join calls on calls.id = call_pcaps.call_id
-          where call_pcaps.status = 'capturing'
-            and calls.ended_at is not null
+          where calls.ended_at is not null and (
+            call_pcaps.status = 'capturing'
+            -- Recover a raw capture if the API stopped before acknowledging start.
+            or (call_pcaps.status = 'pending' and calls.ended_at < now() - interval '5 seconds')
+          )
           order by calls.ended_at
           limit 20
         `
@@ -149,7 +172,7 @@ async function finalizeCallPcapCapture(
     if (fileSizeBytes <= 24) {
       throw new Error("PCAP capture completed without packets");
     }
-    await pool.query(
+    const finalized = await pool.query(
       `
         update call_pcaps
         set status = 'available',
@@ -159,12 +182,14 @@ async function finalizeCallPcapCapture(
             failure_reason = null,
             updated_at = now()
         where call_id = $1
-          and status = 'capturing'
+          and status in ('pending', 'capturing')
       `,
       [capture.call_id, filePath, fileSizeBytes]
     );
-    await insertPcapEvent(pool, capture.call_id, "pcap_capture_available", { fileSizeBytes });
-    logger.info({ callId: capture.call_id, fileSizeBytes }, "Per-call PCAP capture finalized");
+    if (finalized.rowCount) {
+      await insertPcapEvent(pool, capture.call_id, "pcap_capture_available", { fileSizeBytes });
+      logger.info({ callId: capture.call_id, fileSizeBytes }, "Per-call PCAP capture finalized");
+    }
   } catch (error) {
     const message = errorMessage(error);
     if (await markPcapFailed(pool, capture.call_id, message)) {

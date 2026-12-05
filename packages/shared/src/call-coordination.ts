@@ -221,6 +221,7 @@ export interface CoordinationErrorResponse {
 }
 
 export interface InboundQueueConfiguration {
+  earlyMediaEnabled?: boolean;
   offerTimeoutMs: number;
   queueTimeoutMs: number;
   connectTimeoutMs: number;
