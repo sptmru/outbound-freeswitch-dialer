@@ -423,12 +423,33 @@ async function persistFreeSwitchLifecycleEvent(
       })))
   )
     return;
+  const eventName = frame.headers["event-name"];
+  const eventLegUuid = frame.headers["unique-id"];
+  if (eventName === "CHANNEL_HANGUP_COMPLETE" && eventLegUuid) {
+    // The concrete UUID is globally unique. Inbound and forwarding handlers
+    // can consume this event, including when a transferred agent has already left.
+    const {
+      rows: [leg]
+    } = await pool.query<{ id: string; call_id: string; type: "agent" | "customer" | "external" }>(
+      `select id,call_id,type from call_legs where freeswitch_uuid=$1 and participant_id is not null
+       and type in ('agent','customer','external')`,
+      [eventLegUuid]
+    );
+    if (leg)
+      await persistCallMediaStats(pool, {
+        callId: leg.call_id,
+        callLegId: leg.id,
+        eventName,
+        frame,
+        legType: leg.type,
+        legUuid: eventLegUuid
+      });
+  }
   await persistTransferEvent(pool, frame.headers);
   if (await persistInboundForwardingEvent(pool, frame.headers)) return;
   if (await persistInboundFallbackEvent(pool, frame.headers)) return;
   if (await persistInboundQueueEvent(pool, frame.headers, frame.body)) return;
   if (isInitialIngressEvent(frame.headers)) return;
-  const eventName = frame.headers["event-name"];
   if (
     eventName === "BACKGROUND_JOB" &&
     ((await persistNativeCommandJob(pool, {

@@ -1414,7 +1414,7 @@ describe("dashboard route helpers", () => {
     const pool = createQueryPool((sql, params) => {
       assert.deepEqual(params, ["44444444-4444-4444-8444-444444444444"]);
       if (
-        sql.includes("from call_participants p left") ||
+        sql.includes("from call_participants p join calls") ||
         sql.includes("from call_offers o join") ||
         sql.includes("from call_transfers t join") ||
         sql.includes("request->>'step' as step")

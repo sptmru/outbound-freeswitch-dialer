@@ -235,6 +235,7 @@ describe("E03 Agent Desk offers", () => {
     desk.coordination!.session!.ready = false;
     desk.coordination!.session!.endpointVerified = false;
     phone.registered = false;
+    phone.deskSession = { ...phone.deskSession!, ready: false, endpointVerified: false, revision: "2" };
     vi.mocked(endCall).mockResolvedValue({
       status: "accepted",
       callId: desk.activeCall!.id,
@@ -249,7 +250,7 @@ describe("E03 Agent Desk offers", () => {
         expect.objectContaining({
           intent: expect.objectContaining({
             deskSessionId: desk.coordination!.session!.id,
-            expectedRevision: "1",
+            expectedRevision: "2",
             bindingGeneration: "1"
           })
         })

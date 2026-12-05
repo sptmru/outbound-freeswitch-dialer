@@ -42,6 +42,7 @@ const defaultApi = {
 export class DeskSessionController {
   private session: DeskSessionSnapshot | null = null;
   private closed = false;
+  private controlConfirmed = false;
   private registered = false;
   private pending: UpdateDeskSessionRequest | null = null;
   private chain: Promise<unknown> = Promise.resolve();
@@ -62,7 +63,9 @@ export class DeskSessionController {
   }
   resumeControl() {
     if (!this.recoveredSession) return Promise.resolve();
-    this.accept({ session: this.recoveredSession, revision: this.recoveredSession.revision });
+    // The first heartbeat can change the revision as it clears SIP readiness.
+    // Expose this controller only once the server has renewed it.
+    this.session = this.recoveredSession;
     return this.heartbeat();
   }
   async start(): Promise<SoftphoneProvisioningResponse> {
@@ -109,7 +112,8 @@ export class DeskSessionController {
         this.accept(response);
       } catch (error) {
         // Keep the exact request for ambiguous HTTP loss; never retry as a new mutation.
-        if (!this.closed) this.changed({ ...this.session, ready: false, endpointVerified: false });
+        if (!this.closed && this.controlConfirmed)
+          this.changed({ ...this.session, ready: false, endpointVerified: false });
         // A definitive CAS rejection carries the authenticated current snapshot.
         // It is safe to issue a new key only after that rejection, never on HTTP loss.
         if (error && typeof error === "object" && "body" in error) {
@@ -131,6 +135,7 @@ export class DeskSessionController {
   }
   private accept(result: DeskSessionResponse) {
     this.session = result.session;
+    this.controlConfirmed = true;
     if (!this.closed)
       this.changed(
         this.session && (!this.registered || new Date(this.session.expiresAt).getTime() <= Date.now())

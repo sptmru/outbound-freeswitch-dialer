@@ -689,6 +689,51 @@ test(
 );
 
 test(
+  "flow save during FreeSWITCH publication can retry the same draft and create one version",
+  options,
+  async () => {
+    const f = await fixture();
+    const publishing = wait();
+    const release = wait();
+    const active = join(f.config.FREESWITCH_GENERATED_CONFIG_DIR, "dialplan/public/00-inbound.xml");
+    const publisher = new InboundConfigurationPublisher(f.pool, f.config, {
+      command: async (command) => {
+        if (command === "reloadxml") {
+          publishing.resolve();
+          await release.promise;
+          return "+OK";
+        }
+        return readFile(active, "utf8");
+      }
+    });
+    const publish = publisher.reconcile();
+    try {
+      await Promise.race([
+        publishing.promise,
+        publish.then((result) => assert.fail(`Publisher finished before the contention test: ${result}`))
+      ]);
+      const draft = { ...f.flowInput(), name: "Retry during publish" };
+      const busy = await f.request("POST", "flows", draft);
+      assert.equal(busy.statusCode, 409);
+      assert.equal(busy.json().code, "configuration_busy");
+      assert.equal((await f.ledger()).length, 0);
+      assert.equal((await f.pool.query("select * from inbound_flow_versions")).rowCount, 0);
+      release.resolve();
+      assert.equal(await publish, "applied");
+      const saved = await f.save<InboundFlowSnapshot>("POST", "flows", draft);
+      assert.deepEqual(await f.save<InboundFlowSnapshot>("POST", "flows", draft), saved);
+      assert.equal(saved.name, draft.name);
+      assert.equal((await f.pool.query("select * from inbound_flow_versions")).rowCount, 1);
+      assert.equal((await f.ledger()).length, 1);
+    } finally {
+      release.resolve();
+      await publish;
+      await f.cleanup();
+    }
+  }
+);
+
+test(
   "F01.1–F01.3 DB/API: inactive assets, foreign/disabled flows, configuration lifecycle and revision-safe deletion",
   options,
   async () => {

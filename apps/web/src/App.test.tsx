@@ -278,6 +278,28 @@ describe("App Agent Desk empty states", () => {
     expect(screen.queryByRole("heading", { name: "Incoming call" })).toBeNull();
   });
 
+  it("refreshes start permissions when the heartbeat confirms a newer SIP binding revision without SSE", async () => {
+    const before = coordinatedDesk();
+    before.coordination!.session!.ready = false;
+    before.coordination!.session!.endpointVerified = false;
+    before.coordination!.actions.manualStart = { allowed: false, reason: "unavailable" };
+    const after = coordinatedDesk();
+    after.coordination!.revision = "2";
+    after.coordination!.session!.revision = "2";
+    apiMocks.fetchMe.mockResolvedValue({ user: before.user });
+    apiMocks.fetchAgentDesk.mockResolvedValueOnce(before).mockResolvedValue(after);
+    apiMocks.useSoftphoneRegistration.mockReturnValue(readyPhone(before));
+    const view = render(<App />);
+    const next = await screen.findByRole("button", { name: "Start next call" });
+    expect(next).toBeDisabled();
+    expect(apiMocks.fetchAgentDesk).toHaveBeenCalledTimes(1);
+
+    apiMocks.useSoftphoneRegistration.mockReturnValue(readyPhone(after));
+    view.rerender(<App />);
+    await waitFor(() => expect(next).toBeEnabled());
+    expect(apiMocks.fetchAgentDesk).toHaveBeenCalledTimes(2);
+  });
+
   it("restores the shared page and selected campaign from the URL", async () => {
     const admin = userRow({ role: "admin" });
     const campaignId = "77777777-7777-4777-8777-777777777777";

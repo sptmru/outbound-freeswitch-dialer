@@ -42,17 +42,13 @@ describe("supervisor call control", () => {
       if (sql.includes("from calls") && sql.includes("join agents") && sql.includes("agents.user_id = $1")) {
         return rows([]);
       }
-      if (sql.includes("left join call_legs agent_leg")) {
+      if (sql.includes("as supervisable")) {
         return rows([
           {
-            id: callId,
-            state: "bridged",
-            ended_at: null,
+            supervisable: true,
             agent_user_id: "77777777-7777-4777-8777-777777777777",
             agent_leg_uuid: agentLegUuid,
-            agent_leg_ended_at: null,
-            customer_leg_uuid: customerLegUuid,
-            customer_leg_ended_at: null
+            customer_leg_uuid: customerLegUuid
           }
         ]);
       }
@@ -202,17 +198,13 @@ describe("supervisor call control", () => {
           }
         ]);
       }
-      if (sql.includes("left join call_legs agent_leg")) {
+      if (sql.includes("as supervisable")) {
         return rows([
           {
-            id: callId,
-            state: "bridged",
-            ended_at: null,
+            supervisable: true,
             agent_user_id: "77777777-7777-4777-8777-777777777777",
             agent_leg_uuid: agentLegUuid,
-            agent_leg_ended_at: null,
-            customer_leg_uuid: customerLegUuid,
-            customer_leg_ended_at: null
+            customer_leg_uuid: customerLegUuid
           }
         ]);
       }

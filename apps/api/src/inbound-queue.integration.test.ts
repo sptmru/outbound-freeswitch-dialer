@@ -11,6 +11,9 @@ import { admitInboundQueue, readInboundQueue, persistInboundQueueEvent } from ".
 import { withCallAdmission } from "./call-admission.js";
 import { deleteRecording } from "./dashboard/recordings.js";
 import { prepareAutoNext } from "./auto-next.js";
+import { getCallJourney } from "./dashboard/call-history-context.js";
+import { __testing as events } from "./esl-events.js";
+import type { AppConfig } from "./config.js";
 const options = { skip: !process.env.TEST_DATABASE_URL, timeout: 60000 };
 async function fixture() {
   const schema = `d04_${randomUUID().replaceAll("-", "")}`;
@@ -110,6 +113,73 @@ async function fixture() {
     }
   };
 }
+test(
+  "inbound journey keeps the SIP answer and terminal RTP on exact customer and transfer legs",
+  options,
+  async () => {
+    const f = await fixture();
+    try {
+      const row = await f.seed();
+      await admitInboundQueue(f.pool, row.uuid);
+      const send = (event: string, uuid: string, at: number, packets?: string) =>
+        events.persistFreeSwitchEvent({} as AppConfig, f.pool, {
+          body: "",
+          headers: {
+            variable_outbound_dialer_ingress_uuid: row.uuid,
+            "unique-id": uuid,
+            "event-name": event,
+            "event-uuid": randomUUID(),
+            "event-date-timestamp": String(at * 1000),
+            ...(packets ? { variable_rtp_audio_in_media_packet_count: packets } : {})
+          }
+        });
+      const answerAt = Math.trunc(row.arrivedUs / 1000) + 10;
+      await send("CHANNEL_ANSWER", row.uuid, answerAt);
+      const customer = (await getCallJourney(f.pool, row.uuid)).participants.items[0];
+      assert.equal(customer.connectedAt, new Date(answerAt).toISOString());
+      assert.equal(customer.media, null);
+      const agentLegs = [];
+      for (const [index, packets] of ["30", "70"].entries()) {
+        const owner = await f.agent();
+        const connectedAt = new Date(answerAt + 20 + 100 * index);
+        const uuid = randomUUID();
+        agentLegs.push(uuid);
+        await f.pool.query(
+          `with p as (insert into call_participants(call_id,role,agent_id,joined_at,connected_at)
+          values($1,'agent',$2,$3,$3) returning id)
+          insert into call_legs(call_id,type,participant_id,freeswitch_uuid,started_at)
+          select $1,'agent',id,$4,$3 from p`,
+          [row.uuid, owner.id, connectedAt, uuid]
+        );
+        await send("CHANNEL_HANGUP_COMPLETE", uuid, connectedAt.getTime() + 80, packets);
+      }
+      await send("CHANNEL_HANGUP_COMPLETE", agentLegs[0], answerAt + 90, "1");
+      await send("CHANNEL_HANGUP_COMPLETE", randomUUID(), answerAt + 250, "999");
+      await send("CHANNEL_HANGUP_COMPLETE", row.uuid, answerAt + 300, "101");
+      // Historic rows can carry the confirmed SIP answer independently of the participant projection.
+      await f.pool.query(
+        "update call_participants set connected_at=null where call_id=$1 and role='customer'",
+        [row.uuid]
+      );
+      const participants = (await getCallJourney(f.pool, row.uuid)).participants.items;
+      assert.deepEqual(
+        participants.map((p) => p.legUuid),
+        [row.uuid, ...agentLegs]
+      );
+      assert.deepEqual(
+        participants.map((p) => Number(p.media?.inboundPackets)),
+        [101, 30, 70]
+      );
+      assert.deepEqual(
+        participants.map((p) => p.connectedMs),
+        [300, 80, 80]
+      );
+      assert.equal(participants[0].connectedAt, new Date(answerAt).toISOString());
+    } finally {
+      await f.cleanup();
+    }
+  }
+);
 test(
   "D04.1/D04.2 DB: immutable recovered arrival/FIFO and context without outbound lead claims",
   options,

@@ -293,11 +293,17 @@ export async function persistInboundQueueEvent(
             "update calls set pstn_answered_at=coalesce(pstn_answered_at,greatest(arrived_at,$2)),answered_at=coalesce(answered_at,greatest(arrived_at,$2)) where id=$1",
             [callId, at]
           );
-          if (leg)
+          if (leg) {
             await db.query(
               "update call_legs set state='answered',answered_at=coalesce(answered_at,$2) where id=$1 and ended_at is null",
               [leg.id, at]
             );
+            await db.query(
+              `update call_participants set connected_at=coalesce(connected_at,greatest(joined_at,$2))
+               where id=$1 and role='customer' and left_at is null`,
+              [leg.participant_id, call.pstn_answered_at ?? at]
+            );
+          }
         }
         if (event === "CHANNEL_BRIDGE" && call.fallback_started_at) {
           await db.query(

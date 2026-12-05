@@ -16,6 +16,7 @@ import { provisionAgentDirectory, reloadAgentDirectories } from "../freeswitch/p
 import { lockUserMediaAction, lockUserMediaSession, unlockUserMediaSession } from "../user-media-lock.js";
 import { buildSoftphoneIceServers } from "../users.js";
 import { ADMISSION_LOCK_NAMESPACE } from "../call-admission.js";
+import { supervisorTargetJoin, supervisableCall } from "../supervisor-target.js";
 
 type SendApiCommand = typeof sendFreeSwitchApiCommand;
 type OriginateSupervisor = typeof originateSupervisorEavesdrop;
@@ -43,14 +44,10 @@ interface SupervisorSessionRow {
 type Queryable = pg.Pool | pg.PoolClient;
 
 interface MonitorableCallRow {
-  id: string;
-  state: string;
-  ended_at: Date | null;
   agent_user_id: string | null;
   agent_leg_uuid: string | null;
-  agent_leg_ended_at: Date | null;
   customer_leg_uuid: string | null;
-  customer_leg_ended_at: Date | null;
+  supervisable: boolean;
 }
 
 export class SupervisorActionError extends Error {
@@ -166,35 +163,27 @@ export async function getAdminLiveCalls(pool: pg.Pool, actorUserId: string): Pro
       select
         calls.id,
         agents.display_name as agent_name,
-        contacts.display_name as lead_name,
-        calls.destination_number as phone_number,
+        case when calls.direction='inbound' then coalesce(contacts.display_name,'Incoming call')
+             else contacts.display_name end as lead_name,
+        case when calls.direction='inbound' then calls.calling_number
+             else calls.destination_number end as phone_number,
         campaigns.name as campaign_name,
         calls.state,
-        coalesce(calls.started_at, calls.created_at) as started_at,
-        calls.answered_at,
+        coalesce(calls.started_at, calls.arrived_at, calls.created_at) as started_at,
+        coalesce(calls.agent_connected_at, calls.answered_at) as answered_at,
         count(supervisors.id)::text as active_supervisor_count,
         coalesce(bool_or(supervisors.actor_user_id = $1), false) as monitored_by_current_admin
       from calls
       join agents on agents.id = calls.agent_id
-      join call_legs agent_leg
-        on agent_leg.call_id = calls.id
-       and agent_leg.type = 'agent'
-       and agent_leg.freeswitch_uuid is not null
-       and agent_leg.ended_at is null
-      join call_legs customer_leg
-        on customer_leg.call_id = calls.id
-       and customer_leg.type = 'customer'
-       and customer_leg.freeswitch_uuid is not null
-       and customer_leg.ended_at is null
-      left join contacts on contacts.id = calls.contact_id
+      ${supervisorTargetJoin}
+      left join contacts on contacts.id = coalesce(calls.contact_id,calls.inbound_context_contact_id)
       left join campaigns on campaigns.id = calls.campaign_id
       left join call_supervisor_sessions supervisors
         on supervisors.call_id = calls.id
        and supervisors.state in ('connecting', 'active')
-      where calls.ended_at is null
-        and calls.state in ('bridged', 'voicemail_signal_detected')
+      where ${supervisableCall} and target.agent_leg_uuid is not null and target.customer_leg_uuid is not null
       group by calls.id, agents.display_name, contacts.display_name, campaigns.name
-      order by coalesce(calls.started_at, calls.created_at) asc
+      order by started_at asc
     `,
     [actorUserId]
   );
@@ -594,20 +583,13 @@ async function requireMonitorableCall(
   const result = await pool.query<MonitorableCallRow>(
     `
       select
-        calls.id,
-        calls.state,
-        calls.ended_at,
         agents.user_id as agent_user_id,
-        agent_leg.freeswitch_uuid as agent_leg_uuid,
-        agent_leg.ended_at as agent_leg_ended_at,
-        customer_leg.freeswitch_uuid as customer_leg_uuid,
-        customer_leg.ended_at as customer_leg_ended_at
+        target.agent_leg_uuid, target.customer_leg_uuid,
+        (${supervisableCall}) as supervisable
       from calls
       left join agents on agents.id = calls.agent_id
-      left join call_legs agent_leg on agent_leg.call_id = calls.id and agent_leg.type = 'agent'
-      left join call_legs customer_leg on customer_leg.call_id = calls.id and customer_leg.type = 'customer'
+      ${supervisorTargetJoin}
       where calls.id = $1
-      limit 1
     `,
     [callId]
   );
@@ -616,14 +598,7 @@ async function requireMonitorableCall(
   if (call.agent_user_id === actorUserId) {
     throw new SupervisorActionError("You cannot monitor your own Agent Desk call", 409);
   }
-  if (
-    call.ended_at ||
-    !["bridged", "voicemail_signal_detected"].includes(call.state) ||
-    !call.agent_leg_uuid ||
-    call.agent_leg_ended_at ||
-    !call.customer_leg_uuid ||
-    call.customer_leg_ended_at
-  ) {
+  if (!call.agent_user_id || !call.supervisable || !call.agent_leg_uuid || !call.customer_leg_uuid) {
     throw new SupervisorActionError("Call is no longer available for live monitoring", 409);
   }
   return call;

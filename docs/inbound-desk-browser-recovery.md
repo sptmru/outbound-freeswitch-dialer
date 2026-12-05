@@ -11,10 +11,16 @@ A full page reload loses the browser's in-memory SIP dialog. If the occupied
 Desk binding in the authenticated snapshot matches the identity saved in this
 tab's session storage and its lease is live, the browser resumes its heartbeat
 with `ready=false`. The active call displays that browser audio is unavailable.
-**Hang up** submits the normal `POST /agent/calls/:callId/end` with that Desk
-identity and the current revision. The API checks the active owner and exact
-slot and leg identities independently of SIP readiness. The browser starts a
-new registration after the occupied slot is released.
+After the recovery heartbeat confirms the Desk binding, **Hang up** submits
+`POST /agent/calls/:callId/end` with that identity and the latest known revision.
+A rejected revision can be retried from the same click after refreshing the
+same call, binding and slot reservation. The API checks the active owner and
+exact slot and leg identities independently of SIP readiness. The browser starts
+a new registration after the occupied slot is released.
+
+When a heartbeat confirms the SIP endpoint at a newer revision, the browser
+refreshes the Desk to obtain current start permissions. Manual and next-lead
+starts still require the matching registered controller and server eligibility.
 
 A WSS disconnect preserves the established invitation, peer connection, remote
 audio and telemetry. Registration loss immediately clears Desk readiness. Native

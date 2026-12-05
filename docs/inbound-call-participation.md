@@ -63,7 +63,12 @@ create real participants instead of unrelated UUID placeholders.
 
 `call_leg_media_stats` retains the typed FS metrics, keyed by `call_leg_id`.
 `persistCallMediaStats(..., { callLegId, ... })` requires matching call, role and
-FS UUID; older event-time snapshots cannot replace newer data. Without
+FS UUID; older event-time snapshots cannot replace newer data. The ESL
+`CHANNEL_HANGUP_COMPLETE` handler stores measured RTP against that exact leg,
+including an inbound customer, a transferred agent or an external forward.
+Inbound SIP answer evidence starts the customer's participation interval.
+Call journey can also read that SIP answer from existing inbound call records
+with a matching customer leg. Without
 `callLegId`, existing workers continue to write the legacy projection. They are
 not permitted to process new multi-leg lifecycles.
 

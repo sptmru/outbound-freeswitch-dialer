@@ -18,6 +18,8 @@ export function controllerMutation(
   const session = desk.coordination?.session;
   if (
     !phone.registered ||
+    !phone.deskSession?.ready ||
+    !phone.deskSession.endpointVerified ||
     session?.revision !== phone.deskSession?.revision ||
     session?.campaignId !== desk.campaign?.id ||
     !session?.ready ||
@@ -37,13 +39,14 @@ export function ownedDeskMutation(
     !session ||
     session.id !== localSession?.id ||
     session.bindingGeneration !== localSession.bindingGeneration ||
-    session.revision !== desk.coordination?.revision ||
-    Date.parse(session.expiresAt) <= Date.now()
+    session.revision !== desk.coordination?.revision
   )
     return null;
+  const current = BigInt(localSession.revision) > BigInt(session.revision) ? localSession : session;
+  if (Date.parse(current.expiresAt) <= Date.now()) return null;
   return {
     deskSessionId: session.id,
-    expectedRevision: session.revision,
+    expectedRevision: current.revision,
     bindingGeneration: session.bindingGeneration,
     idempotencyKey
   };

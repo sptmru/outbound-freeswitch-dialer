@@ -32,18 +32,23 @@ export async function getCallJourney(pool: pg.Pool, callId: string): Promise<Cal
     pool.query(
       `select p.id,p.role,p.agent_id as "agentId",u.name as "agentName",
       p.external_number as "externalNumber",p.joined_at as "joinedAt",
-      p.connected_at as "connectedAt",p.left_at as "leftAt",p.end_reason as "endReason",
-      (extract(epoch from(p.left_at-p.connected_at))*1000)::float8 as "connectedMs",
+      timing.connected_at as "connectedAt",p.left_at as "leftAt",p.end_reason as "endReason",
+      (extract(epoch from(p.left_at-timing.connected_at))*1000)::float8 as "connectedMs",
       l.id as "legId",l.freeswitch_uuid as "legUuid",
       case when m.call_leg_id is not null then jsonb_build_object(
-        'capturedAt',m.captured_at,'inboundPackets',m.inbound_media_packet_count,
-        'outboundPackets',m.outbound_media_packet_count,'mos',m.inbound_mos) end as media,
+        'capturedAt',m.captured_at,'inboundPackets',coalesce(m.inbound_media_packet_count,m.inbound_packet_count),
+        'outboundPackets',coalesce(m.outbound_media_packet_count,m.outbound_packet_count),'mos',m.inbound_mos) end as media,
       case when b.participant_id is not null then jsonb_build_object(
         'capturedAt',b.captured_at,'startedAt',b.started_at,'endedAt',b.ended_at,
         'sampleCount',b.sample_count,'packetsReceived',b.inbound_packets_received,
         'packetsSent',b.outbound_packets_sent) end as "browserMedia",count(*) over() as total
-      from call_participants p left join agents a on a.id=p.agent_id
+      from call_participants p join calls c on c.id=p.call_id left join agents a on a.id=p.agent_id
       left join users u on u.id=a.user_id left join call_legs l on l.participant_id=p.id
+      cross join lateral (select coalesce(p.connected_at,case
+        when c.direction='inbound' and p.role='customer' and l.type='customer'
+          and l.freeswitch_uuid=c.id::text and c.pstn_answered_at is not null
+          and (p.left_at is null or greatest(p.joined_at,c.pstn_answered_at)<=p.left_at)
+        then greatest(p.joined_at,c.pstn_answered_at) end) as connected_at) timing
       left join call_leg_media_stats m on m.call_leg_id=l.id
       left join call_participant_browser_media_stats b on b.participant_id=p.id
       where p.call_id=$1 order by p.joined_at nulls last,p.id limit 200`,

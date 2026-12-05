@@ -21,6 +21,7 @@ import {
 import type { AppConfig } from "./config.js";
 import { sendFreeSwitchApiCommand } from "./esl.js";
 import { defaultCapacityLimits } from "./call-capacity.js";
+import { getAdminLiveCalls } from "./dashboard/supervisor.js";
 const options = {
   skip: !process.env.TEST_DATABASE_URL ? "TEST_DATABASE_URL absent; use isolated runner" : false,
   timeout: 60000
@@ -38,6 +39,44 @@ async function record(name: string, value: unknown) {
   if (process.env.INBOUND_TEST_ARTIFACTS)
     await writeFile(`${process.env.INBOUND_TEST_ARTIFACTS}/c07-${name}.json`, JSON.stringify(value, null, 2));
 }
+
+test("native inbound Live calls and admission select the current owner after handover", options, async () => {
+  const f = await fixture();
+  try {
+    const admin = await f.actor();
+    const owner = await f.actor();
+    const call = await f.seed({ inbound: true });
+    await f.pool.query("update calls set state='agent_connected' where id=$1", [call.callId]);
+    const live = () => getAdminLiveCalls(f.pool, admin.userId);
+    assert.equal((await live()).calls.find((c) => c.id === call.callId)?.state, "agent_connected");
+    const newLeg = randomUUID();
+    await f.pool.query(
+      `with p as (insert into call_participants(call_id,role,agent_id) values($1,'agent',$2) returning id)
+       insert into call_legs(call_id,type,participant_id,freeswitch_uuid,state)
+       select $1,'agent',id,$3,'answered' from p`,
+      [call.callId, owner.agentId, newLeg]
+    );
+    // The superseded participant still has a live leg. Only the new owner is selectable.
+    await f.pool.query("update calls set agent_id=$2 where id=$1", [call.callId, owner.agentId]);
+    const monitor = await admitSupervisorMutation(f.pool, request(admin, call.callId));
+    const op = (await f.pool.query("select request from call_operations where id=$1", [monitor.rootId]))
+      .rows[0];
+    assert.equal(op.request.targetAgentUuid, newLeg);
+    assert.equal(op.request.targetCustomerUuid, call.customerUuid);
+    assert.equal((await live()).calls.find((c) => c.id === call.callId)?.activeSupervisorCount, 1);
+    await f.pool.query("update calls set state='completed',ended_at=clock_timestamp() where id=$1", [
+      call.callId
+    ]);
+    assert.equal(
+      (await live()).calls.some((c) => c.id === call.callId),
+      false
+    );
+    const other = await f.actor();
+    await assert.rejects(admitSupervisorMutation(f.pool, request(other, call.callId)), /no longer available/);
+  } finally {
+    await f.cleanup();
+  }
+});
 
 test(
   "C07.2 real HTTP/C03 start, mode replacement, exact old-event fencing, stop, replay and native capacity",

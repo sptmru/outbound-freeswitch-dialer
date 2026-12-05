@@ -7,6 +7,7 @@ import type { SoftphoneRuntime } from "../../softphone";
 import type { AgentDeskResponse } from "../../types";
 import { formatCallLifecycleStatus } from "../../lib/call-formatters";
 import { AvailabilityControl } from "./agent-status";
+import { ownedDeskMutation } from "./coordination";
 
 export function ActiveCall({
   controlPending,
@@ -215,7 +216,11 @@ export function ActiveCall({
         {transfer.action}
         <button
           className="danger-action"
-          disabled={!canControl || controlPending !== null}
+          disabled={
+            !canControl ||
+            controlPending !== null ||
+            Boolean(desk.coordination && !ownedDeskMutation(desk, softphone.deskSession))
+          }
           onClick={(event) => onHangUp(activeCall.id, event.nativeEvent.isTrusted)}
           type="button"
         >

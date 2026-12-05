@@ -56,6 +56,8 @@ function errorMessage(error: unknown) {
     const messages: Record<string, string> = {
       revision_conflict:
         "This configuration changed elsewhere. Your draft is preserved. Reload saved configuration, then review and edit again.",
+      configuration_busy:
+        "FreeSWITCH configuration is busy. Your draft is preserved. Try saving again shortly.",
       configuration_in_use:
         "This item is still referenced. Remove its assignments before disabling or deleting it.",
       disable_before_delete: "Save this number as disabled before deleting it.",

@@ -229,6 +229,34 @@ it("G03.3 stale owner action refetches and delayed control result cannot restore
   await waitFor(() => expect(api.fetchAgentDesk).toHaveBeenCalledTimes(2));
 });
 
+it.each(["same reservation", "transferred", "customer ended"] as const)(
+  "one Hang up action resolves a revision rejection only for the %s",
+  async (scenario) => {
+    const desk = transferSource();
+    const current = structuredClone(desk);
+    current.coordination!.revision = "2";
+    current.coordination!.session!.revision = "2";
+    if (scenario === "transferred") current.coordination!.slot.generation = "2";
+    if (scenario === "customer ended") current.activeCall = null;
+    vi.mocked(api.fetchAgentDesk).mockResolvedValue(current);
+    vi.mocked(api.endCall)
+      .mockRejectedValueOnce(new api.ApiError("conflict", 409, { code: "revision_conflict" }))
+      .mockResolvedValueOnce(current);
+    const view = mount(desk);
+    fireEvent.click(screen.getByRole("button", { name: "Hang up" }));
+    await waitFor(() => expect(view.changed).toHaveBeenCalledWith(current));
+    if (scenario !== "same reservation") {
+      expect(api.endCall).toHaveBeenCalledTimes(1);
+      return;
+    }
+    expect(api.endCall).toHaveBeenCalledTimes(2);
+    const [first, retry] = vi.mocked(api.endCall).mock.calls;
+    expect(retry[0]).toBe(first[0]);
+    expect(retry[1]?.intent?.expectedRevision).toBe("2");
+    expect(retry[1]?.intent?.idempotencyKey).not.toBe(first[1]?.intent?.idempotencyKey);
+  }
+);
+
 it("G03.3 late Accept cannot overwrite a failed transfer with Connecting feedback", async () => {
   const desk = transferRecipient();
   const view = mount(desk);

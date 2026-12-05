@@ -485,8 +485,9 @@ describe("softphone registration lifecycle", () => {
     setGetUserMedia(async () => mediaStream());
     const session = coordinatedDesk().coordination!.session!;
     rememberDeskIdentity(user.id, session);
-    const unready = { ...session, ready: false, endpointVerified: false };
-    mocks.updateDesk.mockResolvedValue({ session: unready, revision: session.revision });
+    const unready = { ...session, ready: false, endpointVerified: false, revision: "2" };
+    let confirm!: (value: { session: typeof unready; revision: string }) => void;
+    mocks.updateDesk.mockReturnValue(new Promise((resolve) => (confirm = resolve)));
     mocks.createDesk.mockResolvedValue({
       session: { ...unready, id: crypto.randomUUID(), bindingGeneration: "2", revision: "2" },
       revision: "2",
@@ -516,6 +517,8 @@ describe("softphone registration lifecycle", () => {
         })
       )
     );
+    expect(result.current.deskSession).toBeNull();
+    await act(async () => confirm({ session: unready, revision: unready.revision }));
     expect(result.current.deskSession).toMatchObject(unready);
     expect(result.current.audioPlaybackState).toBe("unavailable");
     expect(mocks.createDesk).not.toHaveBeenCalled();

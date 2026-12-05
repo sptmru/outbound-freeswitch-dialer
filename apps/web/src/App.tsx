@@ -320,8 +320,26 @@ export function App() {
     writeNavigationState(nextView, selectedCampaignId);
   }
 
+  const phoneUser = user && activeView === "desk" ? user : null;
+  const phoneOptions = desk?.coordination
+    ? {
+        campaignId: selectedCampaignId ?? desk.campaign?.id ?? null,
+        expectedRevision: desk.coordination.session?.revision ?? null,
+        occupied: desk.coordination.slot.state !== "free",
+        session: desk.coordination.session
+      }
+    : undefined;
+  const softphoneRuntime = useSoftphoneRegistration(phoneUser, phoneOptions);
+  const phoneSession = softphoneRuntime.deskSession;
+  const projectionBehindPhone =
+    !!phoneUser &&
+    !!phoneSession?.ready &&
+    phoneSession.endpointVerified &&
+    !!desk?.coordination &&
+    BigInt(phoneSession.revision) > BigInt(desk.coordination.revision);
+
   useEffect(() => {
-    if (!user || !desk?.activeCall) {
+    if (!user || (!desk?.activeCall && !projectionBehindPhone)) {
       return undefined;
     }
 
@@ -358,6 +376,7 @@ export function App() {
       }
     };
 
+    if (projectionBehindPhone) void refreshDesk();
     const interval = window.setInterval(() => {
       void refreshDesk();
     }, 2000);
@@ -367,7 +386,7 @@ export function App() {
       deskBackgroundRequestRef.current += 1;
       window.clearInterval(interval);
     };
-  }, [desk?.activeCall?.id, desk?.campaign?.id, selectedCampaignId, user]);
+  }, [desk?.activeCall?.id, desk?.campaign?.id, selectedCampaignId, user, projectionBehindPhone]);
 
   useEffect(() => {
     if (!user) {
@@ -456,18 +475,6 @@ export function App() {
       unsubscribe();
     };
   }, [activeView, selectedCampaignId, user?.id, user?.role]);
-  // Native lifecycle is selected only by an authoritative coordination response.
-  // I05 owns activating that response and the native call executors together.
-  const phoneUser = user && activeView === "desk" ? user : null;
-  const phoneOptions = desk?.coordination
-    ? {
-        campaignId: selectedCampaignId ?? desk.campaign?.id ?? null,
-        expectedRevision: desk.coordination.session?.revision ?? null,
-        occupied: desk.coordination.slot.state !== "free",
-        session: desk.coordination.session
-      }
-    : undefined;
-  const softphoneRuntime = useSoftphoneRegistration(phoneUser, phoneOptions);
   const supervisorSoftphone = useSupervisorSoftphone(
     user?.role === "admin" && activeView === "live" ? user : null
   );

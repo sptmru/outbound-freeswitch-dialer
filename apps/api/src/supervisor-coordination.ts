@@ -8,6 +8,7 @@ import { createCommandDriver, type BackgroundJobEvidence } from "./call-command-
 import { requestFingerprint } from "./call-coordination-contracts.js";
 import { buildSupervisorEavesdropOriginateCommand } from "./esl.js";
 import type { AppConfig } from "./config.js";
+import { supervisorTargetJoin, supervisableCall } from "./supervisor-target.js";
 
 export class SupervisorCoordinationError extends Error {}
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -54,32 +55,22 @@ async function actor(a: CallAdmission, userId: string, version: number, requireF
     throw new SupervisorCoordinationError("Finish your own Agent Desk call before monitoring another call");
 }
 async function target(db: pg.PoolClient, callId: string, userId: string) {
-  const call = (
-    await db.query(`select c.*,a.user_id from calls c join agents a on a.id=c.agent_id where c.id=$1`, [
-      callId
-    ])
-  ).rows[0];
-  if (
-    !call ||
-    call.user_id === userId ||
-    call.ended_at ||
-    !["bridged", "agent_connected", "voicemail_signal_detected"].includes(call.state) ||
-    (await db.query("select 1 from call_transfers where call_id=$1 and closed_at is null", [callId])).rowCount
-  )
-    throw new SupervisorCoordinationError("Call is no longer available for live monitoring");
-  const legs = (
-    await db.query(
-      `select l.* from call_legs l left join call_participants p on p.id=l.participant_id
-    where l.call_id=$1 and l.ended_at is null and l.freeswitch_uuid is not null and l.type in ('agent','customer')
-      and (l.participant_id is null or (p.left_at is null and (p.role='customer' or p.agent_id=$2)))`,
-      [callId, call.agent_id]
-    )
-  ).rows;
-  const agent = legs.filter((l) => l.type === "agent"),
-    customer = legs.filter((l) => l.type === "customer");
-  if (agent.length !== 1 || customer.length !== 1)
+  const {
+    rows: [call]
+  } = await db.query<{
+    agent_leg_uuid: string | null;
+    customer_leg_uuid: string | null;
+  }>(
+    `select target.agent_leg_uuid,target.customer_leg_uuid from calls
+     join agents a on a.id=calls.agent_id
+     ${supervisorTargetJoin}
+     where calls.id=$1 and a.user_id<>$2 and ${supervisableCall}`,
+    [callId, userId]
+  );
+  if (!call) throw new SupervisorCoordinationError("Call is no longer available for live monitoring");
+  if (!call.agent_leg_uuid || !call.customer_leg_uuid)
     throw new SupervisorCoordinationError("Call media changed; refresh before monitoring");
-  return { agent: agent[0].freeswitch_uuid as string, customer: customer[0].freeswitch_uuid as string };
+  return { agent: call.agent_leg_uuid, customer: call.customer_leg_uuid };
 }
 
 /** Called under common admission for an accepted transfer. Cancel only unsent

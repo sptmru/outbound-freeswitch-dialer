@@ -4,6 +4,7 @@ import {
   fetchAgentDesk,
   dropVoicemail,
   endCall,
+  isApiError,
   sendDtmf,
   startLeadCall,
   startManualCall,
@@ -16,7 +17,7 @@ import type { AgentDeskResponse, LeadSummary } from "../../types";
 import { CallOfferCard } from "./call-offer";
 import { useTransferControls } from "./transfer-controls";
 import { actionUnavailable, conflictMessage, controllerMutation, ownedDeskMutation } from "./coordination";
-import type { ManualStartIntent } from "../../types";
+import type { EndCallRequest, ManualStartIntent } from "../../types";
 import { ActiveCall } from "./active-call";
 import { NoCampaignPanel, RecentAgentCalls, VoicemailJobs } from "./agent-activity-panels";
 import {
@@ -367,10 +368,11 @@ export function AgentDesk({
     softphone.stopBrowserRingback();
     await runCallControl(
       "hangup",
-      () =>
-        endCall(callId, {
+      async () => {
+        const intent = desk.coordination ? requireControlIntent(callId, "hangup") : undefined;
+        const request: EndCallRequest = {
           campaignId: campaign?.id,
-          ...(desk.coordination ? { intent: requireControlIntent(callId, "hangup") } : {}),
+          ...(intent ? { intent } : {}),
           clientContext: {
             initiator: "agent_desk_hangup_button",
             browserEventTrusted,
@@ -380,7 +382,37 @@ export function AgentDesk({
             activeCallStatus: desk.activeCall?.id === callId ? desk.activeCall.status : "missing",
             softphoneCallState: softphone.callState
           }
-        }),
+        };
+        try {
+          return await endCall(callId, request);
+        } catch (error) {
+          if (
+            !intent ||
+            !isApiError(error) ||
+            error.status !== 409 ||
+            (error.body as { code?: string } | null)?.code !== "revision_conflict"
+          )
+            throw error;
+          // A definitive CAS rejection has sent no command. Retry only the
+          // same call and reservation after reading its current authority.
+          const current = await fetchAgentDesk(campaign?.id);
+          const slot = desk.coordination?.slot;
+          const currentSlot = current.coordination?.slot;
+          if (!mounted.current || latestAuthority.current !== authority) throw error;
+          if (
+            current.user.id !== desk.user.id ||
+            current.activeCall?.id !== callId ||
+            currentSlot?.callId !== callId ||
+            currentSlot.reservationId !== slot?.reservationId ||
+            currentSlot.generation !== slot?.generation ||
+            !["reserved", "connecting", "active", "uncertain"].includes(currentSlot.state)
+          )
+            return current;
+          const renewed = ownedDeskMutation(current, softphone.deskSession);
+          if (!renewed || renewed.expectedRevision === intent.expectedRevision) throw error;
+          return endCall(callId, { ...request, intent: renewed });
+        }
+      },
       "Could not end call"
     );
   }
@@ -477,11 +509,14 @@ export function AgentDesk({
           refresh={refreshDesk}
         />
       )}
-      {desk.coordination && !desk.activeCall && !desk.coordination.actions.manualStart.allowed && (
-        <p role="status" className="desk-notice">
-          {actionUnavailable(desk.coordination.actions.manualStart.reason)}
-        </p>
-      )}
+      {desk.coordination &&
+        !desk.activeCall &&
+        mutation &&
+        !desk.coordination.actions.manualStart.allowed && (
+          <p role="status" className="desk-notice">
+            {actionUnavailable(desk.coordination.actions.manualStart.reason)}
+          </p>
+        )}
       {notice && (
         <p ref={noticeRef} tabIndex={-1} role="status" className="desk-notice">
           {notice}
