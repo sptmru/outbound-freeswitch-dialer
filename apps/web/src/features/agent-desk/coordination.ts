@@ -66,6 +66,8 @@ export function conflictMessage(error: unknown): string | null {
       return "A transfer is already in progress. The desk has been refreshed.";
     case "capacity_exhausted":
       return "Calling capacity is busy. Please try again shortly.";
+    case "suppressed":
+      return "This number is on the suppression list and cannot be called.";
     case "coordination_unavailable":
       return "Calling is temporarily unavailable. Please try again shortly.";
     case "endpoint_unavailable":

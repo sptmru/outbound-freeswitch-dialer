@@ -10,7 +10,10 @@ export function formatCallLifecycleStatus(
   if (outcome === "failed" || outcome === "suppressed" || state === "failed") {
     return "Failed";
   }
-  if (outcome === "not_answered" || outcome === "busy") {
+  if (outcome === "busy") {
+    return "Busy";
+  }
+  if (outcome === "not_answered") {
     return "No answer";
   }
   if (outcome === "agent_canceled" || state === "canceled") {

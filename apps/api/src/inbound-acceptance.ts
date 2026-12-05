@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
+import { serviceInviteTiming } from "@outbound-dialer/shared";
 import type { AcceptCallOfferResponse, DeskMutationRequest } from "@outbound-dialer/shared";
 import { AdmissionError, type CallAdmission } from "./call-admission.js";
 import { enqueueCallCommand } from "./call-executor.js";
@@ -8,7 +9,7 @@ import { withOfferRecipient } from "./inbound-dispatcher.js";
 import type { DeskActor } from "./desk-sessions.js";
 
 export const inboundConnectionPolicy = Object.freeze({
-  connectMs: 10000,
+  connectMs: serviceInviteTiming.connectionTimeoutMs,
   retries: 2,
   retryInitialMs: 500,
   retryMaxMs: 2000
@@ -87,8 +88,8 @@ export async function acceptInboundOffer(
         throw new AdmissionError("not_controller");
       const call = (
         await db.query(
-          `select *,queue_deadline_at>=clock_timestamp()+interval '10 seconds' as budget from calls where id=$1`,
-          [found.call_id]
+          `select *,queue_deadline_at>=clock_timestamp()+$2::int*interval '1 millisecond' as budget from calls where id=$1`,
+          [found.call_id, inboundConnectionPolicy.connectMs]
         )
       ).rows[0];
       const eligibility = {
@@ -148,7 +149,11 @@ export async function acceptInboundOffer(
         operationId,
         offerId
       };
-      const deadline = (await db.query("select clock_timestamp()+interval '10 seconds' as at")).rows[0].at;
+      const deadline = (
+        await db.query("select clock_timestamp()+$1::int*interval '1 millisecond' as at", [
+          inboundConnectionPolicy.connectMs
+        ])
+      ).rows[0].at;
       const request = {
         inboundConnection: true,
         rootOperationId: operationId,

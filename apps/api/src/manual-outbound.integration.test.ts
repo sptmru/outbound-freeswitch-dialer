@@ -497,6 +497,13 @@ test("C04.2 DB/API failures roll back complete state; expiry keeps deadline caus
             wakeCount = db.wakes.length;
           const response = await db.api(request);
           assert.ok(response.statusCode >= 400, `${route} ${kind} ${fail}: ${response.body}`);
+          if (route === "/agent/manual-dial/start" && (fail === "suppressed" || fail === "maintenance")) {
+            assert.equal(response.statusCode, 409);
+            assert.equal(
+              response.json().code,
+              fail === "suppressed" ? "suppressed" : "coordination_unavailable"
+            );
+          }
           assert.deepEqual(await db.snapshot(), before, `${route} ${kind} ${fail}`);
           assert.equal(db.wakes.length, wakeCount);
           if (fail === "db-failure")

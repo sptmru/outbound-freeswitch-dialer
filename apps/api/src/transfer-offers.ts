@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
+import { serviceInviteTiming } from "@outbound-dialer/shared";
 import type {
   AcceptCallOfferResponse,
   CreateTransferRequest,
@@ -416,7 +417,11 @@ export async function mutateTransferOffer(
             generation: connectedSource.source_generation
           }
         },
-        deadline: (await a.client.query("select clock_timestamp()+interval '10 seconds' as at")).rows[0].at
+        deadline: (
+          await a.client.query("select clock_timestamp()+$1::int*interval '1 millisecond' as at", [
+            serviceInviteTiming.connectionTimeoutMs
+          ])
+        ).rows[0].at
       });
       await a.client.query("update call_transfers set state='connecting',operation_id=$2 where id=$1", [
         t.id,

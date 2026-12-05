@@ -399,6 +399,11 @@ describe("softphone registration lifecycle", () => {
       await auth.promise;
     });
     expect(first.invitation.accept).toHaveBeenCalledTimes(1);
+    expect(first.invitation.accept).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionDescriptionHandlerOptions: expect.objectContaining({ iceGatheringTimeout: 6000 })
+      })
+    );
     const reject = vi.fn().mockResolvedValue(undefined);
     first.invitation.delegate.onRefer?.({ reject });
     expect(reject).toHaveBeenCalledOnce();

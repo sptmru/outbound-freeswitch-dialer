@@ -21,6 +21,12 @@ test("F03 U: fixed retained leg, bounded deadline and safe immutable audio path"
     inboundFallbackCommand(op),
     `uuid_transfer ${id} inbound_fallback:${op.id}:1794839000:/a02/file.wav XML inbound-fallback`
   );
+  assert.equal(
+    inboundFallbackCommand({ ...op, request: { ...op.request, flowDeadlineEpoch: "1794839010" } }),
+    `uuid_transfer ${id} inbound_fallback:${op.id}:1794839000:/a02/file.wav:1794839010 XML inbound-fallback`
+  );
+  for (const flowDeadlineEpoch of ["1794838999", "1794839010;status"])
+    assert.throws(() => inboundFallbackCommand({ ...op, request: { ...op.request, flowDeadlineEpoch } }));
   for (const audio of [
     null,
     "/a02/../secret",
@@ -44,6 +50,14 @@ test("F04 U: fixed caller identity, strict saved target, bounded command framing
   };
   const destination = forwardingDestination("+14155550101", config)!;
   assert.equal(destination.dialString, "sofia/external/14155550101@127.0.0.1:5099");
+  assert.deepEqual(
+    forwardingDestination("+14155550101", { ...config, SIP_TRUNK_CALLER_ID: "12025550100" }),
+    destination
+  );
+  assert.equal(
+    forwardingDestination("+14155550101", { ...config, SIP_TRUNK_CALLER_ID: "12005550100" }),
+    null
+  );
   for (const target of ["invalid", "+12025550100", "+1 (415) 555-0101"])
     assert.equal(forwardingDestination(target, config), null);
   assert.equal(forwardingDestination("+14155550101"), null);

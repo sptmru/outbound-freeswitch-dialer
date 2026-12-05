@@ -109,6 +109,7 @@ This document is the current product and operational contract. Items described a
 - Campaign contacts and CSV row failures are paginated. Opening Contacts follows the campaign selected on Agent Desk, and every rejected CSV row remains reviewable instead of being silently limited to the first page.
 - Agent Desk's Next leads/Lead queue and Lead context show a Zoho CRM link only for a non-empty `lead_id` from CSV import or the optional **Zoho Lead ID** field in manual lead creation, opening `https://crm.zoho.com.au/crm/org7002688441/tab/Leads/{lead_id}` in a new tab. IDs remain strings and are available regardless of CSV column position or the eight-field display limit. Lead context shows the CRM link instead of the raw `lead_id`, independently of its five-field display limit.
 - Manual numbers and campaign contacts both pass backend authorization and normalized suppression checks before originate.
+- A coordinated manual dial blocked by suppression returns HTTP 409 with code `suppressed` and shows that the number is on the suppression list.
 - Agent Desk permits an explicit per-lead call during the retry cooldown only after confirmation. Automatic next-lead selection still observes the configured retry delay and attempt limit. Leads in cooldown show the latest call lifecycle result instead of a generic retry status.
 - Suppression supports add/update, search, pagination, CSV import, and removal.
 - Suppression changes and blocked manual-dial attempts create durable `suppression_events`.

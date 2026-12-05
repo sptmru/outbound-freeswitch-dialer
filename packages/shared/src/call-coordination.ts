@@ -190,6 +190,7 @@ export type CoordinationMutationResponse =
   | { status: "applied"; revision: DeskRevision };
 export const coordinationErrorCodes = [
   "coordination_unavailable",
+  "suppressed",
   "legacy_initiator_required",
   "revision_conflict",
   "idempotency_conflict",
@@ -206,6 +207,12 @@ export const coordinationErrorCodes = [
   "voicemail_unavailable"
 ] as const;
 export type CoordinationErrorCode = (typeof coordinationErrorCodes)[number];
+export const serviceInviteTiming = {
+  authorizationTimeoutMs: 2500,
+  iceGatheringTimeoutMs: 6000,
+  originateTimeoutSeconds: 10,
+  connectionTimeoutMs: 12000
+} as const;
 export interface CoordinationErrorResponse {
   message: string;
   code: CoordinationErrorCode;

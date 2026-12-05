@@ -53,6 +53,7 @@ describe("call lifecycle status labels", () => {
     ["bridged", null, "In progress"],
     ["failed", "failed", "Failed"],
     ["completed", "not_answered", "No answer"],
+    ["completed", "busy", "Busy"],
     ["canceled", "agent_canceled", "Cancelled"],
     ["completed", "answered", "Completed"],
     ["completed", "voicemail_dropped", "Completed (voicemail dropped)"]
@@ -1145,6 +1146,22 @@ describe("App Agent Desk empty states", () => {
     expect(softphoneRuntime.stopBrowserRingback).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["suppressed", "This number is on the suppression list and cannot be called."],
+    ["coordination_unavailable", "Calling is temporarily unavailable. Please try again shortly."]
+  ])("shows the distinct manual dial message for %s", async (code, message) => {
+    apiMocks.useSoftphoneRegistration.mockReturnValue({ ...softphoneRuntime, registered: true });
+    apiMocks.fetchAgentDesk.mockResolvedValue(deskResponse());
+    apiMocks.startManualCall.mockRejectedValue(Object.assign(new Error(code), { body: { code } }));
+
+    render(<App />);
+    fireEvent.change(await screen.findByLabelText("Manual call"), { target: { value: "+12025550191" } });
+    fireEvent.click(screen.getByRole("button", { name: "Call" }));
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(softphoneRuntime.stopBrowserRingback).toHaveBeenCalledTimes(1);
+  });
+
   it("confirms before calling a completed lead again", async () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     apiMocks.useSoftphoneRegistration.mockReturnValue({ ...softphoneRuntime, registered: true });
@@ -1227,7 +1244,7 @@ describe("App Agent Desk empty states", () => {
 
     render(<App />);
     const leadTable = within(await screen.findByRole("table", { name: "Next leads" }));
-    expect(leadTable.getByText("No answer")).toBeInTheDocument();
+    expect(leadTable.getByText("Busy")).toBeInTheDocument();
     fireEvent.click(leadTable.getByRole("button", { name: "Call" }));
 
     expect(confirm).toHaveBeenCalledWith(

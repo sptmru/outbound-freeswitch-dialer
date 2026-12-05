@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
+import { serviceInviteTiming } from "@outbound-dialer/shared";
 import type { ManualStartIntent, AutomaticStartIntent } from "@outbound-dialer/shared";
 import type { AppConfig } from "./config.js";
 import { AdmissionDiscoveryChanged, withCallAdmission } from "./call-admission.js";
@@ -298,8 +299,11 @@ export async function admitCoordinatedOutbound(
                 destinationNumber: normalized.number,
                 callerId
               },
-              deadline: (await client.query("select clock_timestamp()+interval '5 seconds' as deadline"))
-                .rows[0].deadline
+              deadline: (
+                await client.query("select clock_timestamp()+$1::int*interval '1 millisecond' as deadline", [
+                  serviceInviteTiming.connectionTimeoutMs
+                ])
+              ).rows[0].deadline
             });
             if (auto)
               await client.query(

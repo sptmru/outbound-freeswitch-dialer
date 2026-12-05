@@ -600,6 +600,7 @@ export function registerDashboardRoutes(
         revision_conflict: "revision_conflict",
         slot_occupied: "slot_occupied",
         endpoint_unavailable: "endpoint_unavailable",
+        suppressed: "suppressed",
         capacity_exceeded: "capacity_exhausted"
       };
       return reply.code(409).send({

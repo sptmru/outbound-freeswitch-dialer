@@ -211,7 +211,8 @@ async function advanceOnce(
               ? "forward_failed"
               : "playback_failed"
             : "flow_complete",
-        deadlineEpoch: String(Math.floor(new Date(run.deadline_at).getTime() / 1000))
+        deadlineEpoch: String(Math.floor(new Date(run.deadline_at).getTime() / 1000)),
+        flowDeadlineEpoch: String(Math.floor(new Date(run.deadline_at).getTime() / 1000))
       };
       const deadline = (
         await db.query(
@@ -266,7 +267,13 @@ export function inboundFallbackCommand(op: DurableCommand) {
   const path = op.request.audio;
   assert.ok(typeof path === "string" && /^\/[A-Za-z0-9_./-]+$/.test(path) && !path.split("/").includes(".."));
   assert.match(String(op.request.deadlineEpoch), /^[1-9][0-9]{9,11}$/);
-  return `uuid_transfer ${op.call_id} inbound_fallback:${op.id}:${op.request.deadlineEpoch}:${path} XML inbound-fallback`;
+  const flow = op.request.flowDeadlineEpoch;
+  if (flow !== undefined) {
+    assert.match(String(flow), /^[1-9][0-9]{9,11}$/);
+    assert.ok(Number(flow) >= Number(op.request.deadlineEpoch));
+  }
+  const flowDeadline = flow === undefined ? "" : `:${flow}`;
+  return `uuid_transfer ${op.call_id} inbound_fallback:${op.id}:${op.request.deadlineEpoch}:${path}${flowDeadline} XML inbound-fallback`;
 }
 export async function persistInboundFallbackJob(db: pg.Pool | pg.PoolClient, job: BackgroundJobEvidence) {
   if (!ingressUuid.test(job.jobUuid)) return false;

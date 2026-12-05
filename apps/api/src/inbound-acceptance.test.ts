@@ -5,11 +5,11 @@ import { inboundConnectionPolicy, inboundRetryDelay } from "./inbound-acceptance
 import { inboundConnectionCommand } from "./inbound-connection.js";
 import type { DurableCommand } from "./call-executor.js";
 test("E02.4 U: fake-time retry/backoff has three attempts and original-deadline inclusive bound", () => {
-  assert.equal(inboundRetryDelay(1, 1000, 11500), 500);
-  assert.equal(inboundRetryDelay(1, 1000, 11499), null);
-  assert.equal(inboundRetryDelay(2, 1000, 12000), 1000);
+  assert.equal(inboundRetryDelay(1, 1000, 13500), 500);
+  assert.equal(inboundRetryDelay(1, 1000, 13499), null);
+  assert.equal(inboundRetryDelay(2, 1000, 14000), 1000);
   for (const n of [0, 3, 4, 1.1]) assert.equal(inboundRetryDelay(n, 0, 100000), null);
-  assert.equal(inboundConnectionPolicy.connectMs, 10000);
+  assert.equal(inboundConnectionPolicy.connectMs, 12000);
   assert.equal(inboundRetryDelay(2, 90000, 100000), null);
 });
 test("E02 U: fixed originate/bridge/guard/cleanup commands use one verified D01 contact and correlation", () => {

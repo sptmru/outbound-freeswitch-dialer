@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { serviceInviteTiming } from "@outbound-dialer/shared";
 import type { DurableCommand } from "./call-executor.js";
 import { verifiedDeskContact } from "./desk-sessions.js";
 import { ingressUuid } from "./ingress-journal.js";
@@ -22,5 +23,5 @@ export function serviceInviteCommand(op: DurableCommand, channelVariables: reado
   assert.equal(verifiedDeskContact(endpoint, String(r.sipUsername)), endpoint);
   assert.ok(channelVariables.every((v) => /^[a-z_]+=[a-z0-9_:.-]+$/.test(v)));
   const extra = channelVariables.length ? `,${channelVariables.join(",")}` : "";
-  return `originate {origination_uuid=${op.target_uuid},originate_timeout=4,ignore_early_media=true,media_webrtc=${/transport=wss?/i.test(endpoint)},hangup_after_bridge=true,outbound_dialer_call_id=${op.call_id},sip_h_X-Outbound-Dialer-Call-ID=${op.call_id},sip_h_X-Outbound-Dialer-Operation-ID=${op.id},sip_h_X-Outbound-Dialer-Desk-Session-ID=${intent.deskSessionId},sip_h_X-Outbound-Dialer-Binding-Generation=${intent.bindingGeneration},sip_h_X-Outbound-Dialer-Leg-ID=${op.target_uuid}${extra}}${endpoint} &park()`;
+  return `originate {origination_uuid=${op.target_uuid},originate_timeout=${serviceInviteTiming.originateTimeoutSeconds},ignore_early_media=true,media_webrtc=${/transport=wss?/i.test(endpoint)},hangup_after_bridge=true,outbound_dialer_call_id=${op.call_id},sip_h_X-Outbound-Dialer-Call-ID=${op.call_id},sip_h_X-Outbound-Dialer-Operation-ID=${op.id},sip_h_X-Outbound-Dialer-Desk-Session-ID=${intent.deskSessionId},sip_h_X-Outbound-Dialer-Binding-Generation=${intent.bindingGeneration},sip_h_X-Outbound-Dialer-Leg-ID=${op.target_uuid}${extra}}${endpoint} &park()`;
 }

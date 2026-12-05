@@ -1,6 +1,6 @@
 local script = "infra/freeswitch/templates/inbound/outbound-fallback.lua"
 
-local function run(caller_bye)
+local function run(caller_bye, flow_deadline)
   local trace = {}
   local now, deadline = 100, 110
   local live = true
@@ -42,7 +42,7 @@ local function run(caller_bye)
   }
   local environment = setmetatable({
     freeswitch = { API = function() return api end, getGlobalVariable = function() return "/conf" end },
-    argv = { "operation", tostring(deadline), "/audio.wav" },
+    argv = { "operation", tostring(deadline), "/audio.wav", flow_deadline },
     os = { time = function() return now end },
     session = session
   }, { __index = _G })
@@ -59,3 +59,7 @@ assert(run(false) == playback .. "\nreceipt:completed\nevent:completed\npark:8:A
 print("PASS: system fallback plays audio and parks with ALLOTTED_TIMEOUT")
 assert(run(true) == playback .. "\nreceipt:failed", "caller BYE must interrupt playback without parking")
 print("PASS: caller BYE interrupts fallback without parking")
+assert(run(false, "125") == playback ..
+  "\nsched_del:customer\nsched_hangup:125 ALLOTTED_TIMEOUT\nreceipt:completed\nevent:completed\npark:23:ALLOTTED_TIMEOUT",
+  "completion must relinquish the step timer before publishing the next step")
+print("PASS: completed playback parks under the original flow deadline")

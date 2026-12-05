@@ -16,7 +16,10 @@ export function forwardingDestination(target: string, config?: ForwardingConfig)
   if (!config?.SIP_TRUNK_CALLER_ID || !config.SIP_TRUNK_PROXY) return null;
   try {
     const number = normalizeInboundNumber(target);
-    const callerId = normalizeInboundNumber(config.SIP_TRUNK_CALLER_ID);
+    const savedCallerId = config.SIP_TRUNK_CALLER_ID.trim();
+    const callerId = normalizeInboundNumber(
+      /^[1-9]\d{0,14}$/.test(savedCallerId) ? `+${savedCallerId}` : savedCallerId
+    );
     if (number !== target || number === callerId) return null;
     if (!/^[a-zA-Z0-9.-]+(?::[0-9]{1,5})?$/.test(config.SIP_TRUNK_PROXY)) return null;
     if (config.SIP_TRUNK_MODE === "registration" && !config.SIP_TRUNK_USERNAME) return null;

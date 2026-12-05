@@ -469,6 +469,7 @@
     "type": "string",
     "enum": [
       "coordination_unavailable",
+      "suppressed",
       "legacy_initiator_required",
       "revision_conflict",
       "idempotency_conflict",

@@ -9,8 +9,11 @@ bootstrap, deployment and activation. No feature flag or production route is ena
 `inboundFallbackExecutor(pool, executor, esl, forwarding)` accepts an explicit
 trunk policy using the existing `SIP_TRUNK_MODE`, `SIP_TRUNK_PROXY`,
 `SIP_TRUNK_USERNAME` and `SIP_TRUNK_CALLER_ID` configuration. The caller ID is a
-fixed configured identity, normalized with the existing strict phone validator;
-original caller identity is never copied. Provider approval of that identity and
+fixed configured identity, normalized with the existing strict phone validator.
+A saved international digit string such as `12025550190` is accepted as
+`+12025550190` after validation. The saved setting retains priority over the
+environment value.
+Original caller identity is never copied. Provider approval of that identity and
 From/PAI behavior remains I04. The target is the immutable F01 flow version's
 normalized destination, with its original timeout and finite failure continuation.
 The command snapshots the dial string and caller ID before execution; changing
@@ -29,9 +32,11 @@ revalidates all three retained permits before sending.
 
 C03 sends one fixed-job `uuid_transfer` into `inbound-forward`. The repo-owned
 Lua bridge reuses the retained customer, fixes `origination_uuid`, sets a bounded
-answer timeout and owns cancellation when the customer leaves. Answer cancels
-the waiting guard; a connected conversation is not cut off by the no-answer
-flow deadline. Failure parks the retained customer for the saved continuation.
+answer timeout and owns cancellation when the customer leaves. Before dialing,
+forwarding replaces the previous step's customer hangup with the original flow
+deadline. The external leg has its own answer timeout bounded by that deadline.
+Answer cancels the flow guard so the connected conversation can finish normally.
+Failure parks the retained customer for the saved continuation.
 A successful conversation ends when either endpoint ends it, without playing
 failure audio afterward. Exact native bridge evidence marks the external
 participation connected; terminal call history distinguishes a completed forward

@@ -9,6 +9,7 @@ import { serviceInviteIdentity, serviceInviteMatches } from "./service-invites";
 import type { DeskSessionSnapshot } from "./types";
 import { useEffect, useRef, useState } from "react";
 import { Invitation, Registerer, RegistererState, SessionState, UserAgent } from "sip.js";
+import { serviceInviteTiming } from "@outbound-dialer/shared";
 import { authorizeServiceInvite, fetchSoftphoneProvisioning, submitBrowserMediaTelemetry } from "./api";
 import {
   buildMicrophoneConstraints,
@@ -347,7 +348,8 @@ export function useSoftphoneRegistration(
   async function acceptInvitation(
     invitation: Invitation,
     incomingCallLabel: string,
-    isCurrent: () => boolean
+    isCurrent: () => boolean,
+    coordinated = false
   ) {
     setRuntime((current) => ({
       ...current,
@@ -358,6 +360,7 @@ export function useSoftphoneRegistration(
     }));
     await invitation.accept({
       sessionDescriptionHandlerOptions: {
+        ...(coordinated ? { iceGatheringTimeout: serviceInviteTiming.iceGatheringTimeoutMs } : {}),
         constraints: {
           audio: microphoneConstraints,
           video: false
@@ -731,7 +734,10 @@ export function useSoftphoneRegistration(
                     throw new Error("Service invitation is unavailable");
                   const abort = new AbortController();
                   pendingAuthorizations.add(abort);
-                  const timer = window.setTimeout(() => abort.abort(), 2500);
+                  const timer = window.setTimeout(
+                    () => abort.abort(),
+                    serviceInviteTiming.authorizationTimeoutMs
+                  );
                   try {
                     const result = await authorizeServiceInvite(input, abort.signal);
                     // HTTP response and acceptance click timing are not media authority.
@@ -752,7 +758,13 @@ export function useSoftphoneRegistration(
                     pendingAuthorizations.delete(abort);
                   }
                 }
-                if (ownsInvitation()) await acceptInvitation(invitation, incomingCallLabel, ownsInvitation);
+                if (ownsInvitation())
+                  await acceptInvitation(
+                    invitation,
+                    incomingCallLabel,
+                    ownsInvitation,
+                    Boolean(deskController)
+                  );
               };
               void accept().catch((error: unknown) => {
                 if (!ownsInvitation()) {

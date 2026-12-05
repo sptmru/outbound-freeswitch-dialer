@@ -79,8 +79,12 @@ D01-verified `sofia/internal-webrtc/...` contact. E02 uses this constructor;
 outbound bridge constructor while retaining customer/trunk, early-media and
 configured timestamp policy. Identity mismatches throw. The legacy constructor
 remains available only to the feature-off path; native code never uses AOR
-`user/<username>` routing. The native endpoint timeout remains four seconds.
-G02 can reuse the same primitive with its own action-specific C03 validator.
+`user/<username>` routing. Coordinated outbound, inbound and transfer use an
+ten-second endpoint timeout inside a twelve-second connection operation. The
+browser allows 2.5 seconds for authorization and up to six seconds for ICE
+gathering with the provisioned ICE servers. The remaining endpoint time allows
+SDP generation and SIP signaling. The existing inbound queue deadline still
+limits acceptance and retries.
 
 ## Verification and boundaries
 

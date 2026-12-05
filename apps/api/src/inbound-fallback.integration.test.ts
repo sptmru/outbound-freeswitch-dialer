@@ -12,7 +12,7 @@ import { importIngressRecord } from "./inbound-ingress.js";
 import type { IngressRecord } from "./ingress-journal.js";
 import { admitInboundQueue, persistInboundQueueEvent } from "./inbound-queue.js";
 import { dispatchInboundOffers } from "./inbound-dispatcher.js";
-import { acceptInboundOffer } from "./inbound-acceptance.js";
+import { acceptInboundOffer, inboundConnectionPolicy } from "./inbound-acceptance.js";
 import {
   advanceInboundFallback,
   resolveInboundFallback,
@@ -274,7 +274,7 @@ test(
       let release = () => {};
       let leader: pg.PoolClient | undefined, follower: pg.PoolClient | undefined;
       try {
-        const { id } = await withFlow(f, 12000),
+        const { id } = await withFlow(f, inboundConnectionPolicy.connectMs + 1500),
           a = await f.agent(),
           offer = (await dispatchInboundOffers(f.pool, a.id))!,
           input = mutation(a);

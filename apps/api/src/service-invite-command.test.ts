@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
+import { serviceInviteTiming } from "@outbound-dialer/shared";
 import { serviceInviteCommand } from "./service-invite-command.js";
 import type { DurableCommand } from "./call-executor.js";
 
@@ -21,6 +22,7 @@ test("E04.3 U: inbound, native outbound and transfer share exact pinned endpoint
     const command = serviceInviteCommand({ ...op, command_kind });
     assert.ok(command.endsWith(`${endpoint} &park()`));
     assert.ok(command.includes("media_webrtc=true"));
+    assert.match(command, /originate_timeout=10,/);
     assert.ok(command.includes(`sip_h_X-Outbound-Dialer-Leg-ID=${op.target_uuid}`));
     assert.ok(command.includes(`sip_h_X-Outbound-Dialer-Operation-ID=${op.id}`));
     assert.ok(command.includes("Binding-Generation=9007199254740993"));
@@ -34,4 +36,11 @@ test("E04.3 U: inbound, native outbound and transfer share exact pinned endpoint
   ])
     assert.throws(() => serviceInviteCommand({ ...op, request: { ...op.request, ...change } }));
   assert.throws(() => serviceInviteCommand({ ...op, id: "bad" }));
+});
+
+test("service INVITE has time for authorization and ICE within the connection operation", () => {
+  const { authorizationTimeoutMs, iceGatheringTimeoutMs, originateTimeoutSeconds, connectionTimeoutMs } =
+    serviceInviteTiming;
+  assert.ok(authorizationTimeoutMs + iceGatheringTimeoutMs < originateTimeoutSeconds * 1000);
+  assert.ok(originateTimeoutSeconds * 1000 < connectionTimeoutMs);
 });

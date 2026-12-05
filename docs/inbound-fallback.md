@@ -41,8 +41,10 @@ Lua script validates durable ingress, latches the operation and installs an
 absolute step hangup guard. It emits `inbound_fallback_started`, then
 `inbound_fallback_completed` only after native playback returns `FILE PLAYED` while
 the session is still ready; otherwise it emits failure or terminal customer evidence
-establishes interruption. DTMF termination is disabled. The leg parks between steps
-under its guard. Both the scheduled hangup and the park timeout use
+establishes interruption. DTMF termination is disabled. Successful playback
+replaces the step guard with the original flow deadline before publishing
+completion, so a later step can start after the previous playback budget.
+Both the scheduled hangup and the park timeout use
 `ALLOTTED_TIMEOUT`, which records `not_answered / no_answer_deadline`. A received
 caller BYE records `customer_hung_up / caller_hung_up_during_fallback`, including
 when the final hangup sender has already started.

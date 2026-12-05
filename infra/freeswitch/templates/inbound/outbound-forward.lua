@@ -22,19 +22,24 @@ local function finished()
   e:addHeader("Outbound-Dialer-External-UUID", external)
   e:fire()
 end
+local now = os.time()
 if session:getVariable("outbound_dialer_ingress_durable") ~= "true" or
-  not deadline or not flowDeadline or deadline <= os.time() or not session:ready() then
+  not deadline or not flowDeadline or math.min(deadline, flowDeadline) <= now or not session:ready() then
   finished()
   if session:ready() then session:hangup("ALLOTTED_TIMEOUT") end
   return
 end
+-- Replace the previous step's customer guard before starting the external leg.
+-- The leg enforces its own answer budget; the customer can continue after failure.
+api:execute("sched_del", uuid)
+session:execute("sched_hangup", tostring(flowDeadline) .. " ALLOTTED_TIMEOUT")
+local dialTimeout = tostring(math.min(deadline, flowDeadline) - now)
 session:setVariable("hangup_after_bridge", "false")
 session:setVariable("continue_on_fail", "true")
-session:setVariable("call_timeout", tostring(math.max(1,deadline-os.time())))
--- Waiting/flow guard is canceled by the answered external leg, not submission.
+session:setVariable("call_timeout", dialTimeout)
 local vars = "{origination_uuid=" .. external .. ",outbound_dialer_call_id=" .. uuid ..
   ",origination_caller_id_number=" .. caller .. ",origination_caller_id_name=" .. caller ..
-  ",originate_timeout=" .. tostring(math.max(1,deadline-os.time())) ..
+  ",originate_timeout=" .. dialTimeout .. ",leg_timeout=" .. dialTimeout ..
   ",ignore_early_media=true,api_on_answer='sched_del " .. uuid .. "'}"
 session:execute("bridge", vars .. dial)
 session:setVariable(key, "finished")
@@ -44,6 +49,6 @@ if session:getVariable("originate_disposition") == "SUCCESS" then
   session:hangup("NORMAL_CLEARING")
 else
   -- Failure continuation keeps the original flow bound, never a fresh deadline.
-  session:setVariable("park_timeout", tostring(math.max(1,flowDeadline-os.time())))
+  session:setVariable("park_timeout", tostring(math.max(1,flowDeadline-os.time())) .. ":ALLOTTED_TIMEOUT")
   session:execute("park")
 end
