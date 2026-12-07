@@ -8,15 +8,18 @@ import test from "node:test";
 
 const rootDirectory = fileURLToPath(new URL("..", import.meta.url));
 const deployCommitScript = join(rootDirectory, "scripts", "deploy-commit.sh");
-const hostOperationLockEnvironmentKeys = [
+const inheritedDeploymentEnvironmentKeys = [
+  "DEPLOY_BRANCH",
+  "DEPLOY_REMOTE",
+  "DEPLOY_REQUIRE_BRANCH_TIP",
   "OUTBOUND_DIALER_OPERATION_LOCK_FD",
   "OUTBOUND_DIALER_OPERATION_LOCK_FILE",
   "OUTBOUND_DIALER_OPERATION_LOCK_OWNER"
 ];
 
-function isolatedHostOperationEnvironment(overrides = {}) {
+function isolatedDeploymentEnvironment(overrides = {}) {
   const environment = { ...process.env };
-  for (const key of hostOperationLockEnvironmentKeys) {
+  for (const key of inheritedDeploymentEnvironmentKeys) {
     delete environment[key];
   }
   return { ...environment, ...overrides };
@@ -86,7 +89,7 @@ test("remote deploy pins the requested main commit and requires the branch tip w
     const deploy = (sha, overrides = {}) =>
       spawnSync("bash", [deployCommitScript, sha], {
         encoding: "utf8",
-        env: isolatedHostOperationEnvironment({
+        env: isolatedDeploymentEnvironment({
           DEPLOYED_SHA_FILE: deployedShaFile,
           DEPLOY_ROOT_DIR: target,
           NVM_DIR: nvmDirectory,
