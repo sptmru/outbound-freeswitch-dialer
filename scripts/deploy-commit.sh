@@ -59,6 +59,11 @@ git -C "${ROOT_DIR}" fetch --prune "${REMOTE}" \
 
 git -C "${ROOT_DIR}" cat-file -e "${TARGET_SHA}^{commit}" 2>/dev/null \
   || fail "commit ${TARGET_SHA} is not available after fetch"
+if [[ "${DEPLOY_REQUIRE_BRANCH_TIP:-false}" == "true" ]]; then
+  branch_tip="$(git -C "${ROOT_DIR}" rev-parse "refs/remotes/${REMOTE}/${BRANCH}")"
+  [[ "${TARGET_SHA}" == "${branch_tip}" ]] \
+    || fail "commit ${TARGET_SHA} is no longer the tip of ${REMOTE}/${BRANCH} (current tip: ${branch_tip})"
+fi
 git -C "${ROOT_DIR}" merge-base --is-ancestor \
   "${TARGET_SHA}" "refs/remotes/${REMOTE}/${BRANCH}" \
   || fail "commit ${TARGET_SHA} is not an ancestor of ${REMOTE}/${BRANCH}"

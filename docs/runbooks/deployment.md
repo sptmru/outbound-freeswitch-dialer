@@ -86,6 +86,28 @@ GitHub job concurrency and the shared host `flock` prevent a release from overla
 
 Migration `019_freeswitch_event_idempotency_index.sql` is explicitly non-transactional and idempotent so PostgreSQL can build its partial unique index with `CREATE INDEX CONCURRENTLY`. Historical `call_events` rows remain unchanged and retain a null replay key; the first post-upgrade observation of an old event establishes the key for subsequent retries. This avoids a blocking historical rewrite/delete during API startup.
 
+## GitHub Staging Deployment
+
+Direct pushes and merged pull requests that update `staging` run CI. The `deploy-staging` job requires successful `quality` and `browser` jobs and the repository variable `STAGING_DEPLOY_ENABLED=true`. It uses the `staging` GitHub Environment and queues one deployment at a time without interrupting an active release.
+
+1. Publish the release workflow and scripts to the `staging` branch in the GitHub repository that will run staging CI. Leave `STAGING_DEPLOY_ENABLED` unset or `false` during bootstrap. Protect the branch from force pushes.
+2. Provision a separate Linux host with the prerequisites above, including sufficient disk space for local image builds and backups. Give the dedicated deployment account Docker access and allow SSH from the GitHub Actions runner. Configure DNS for the staging dialer and Grafana hostnames, ACME and HTTPS access, and the media ports for the intended tests. See [Network and WebRTC configuration](aws-networking.md).
+3. Clone the same repository's `staging` branch at `/opt/outbound-dialer` on that host. Give the checkout read-only GitHub access for `git fetch`, for example with a repository deploy key. Ensure the checkout already contains this version of `scripts/deploy-commit.sh` before enabling CI.
+4. Create `/opt/outbound-dialer/.env` with mode `0600` using `.env.example` and the [Environment configuration](../environment-configuration.md). Use staging domains, addresses, application secrets, database and volumes, backup destination, and alert routing. Set `NODE_ENV=production` for the standard deployment checks. Use test data and a staging SIP trunk or the documented `ALLOW_UNCONFIGURED_SIP_TRUNK=true` setting for an approved deployment without a provider. Leave `CALL_COORDINATION_ENABLED`, `FREESWITCH_INGRESS_ENABLED`, and `FREESWITCH_INBOUND_CONFIG_ENABLED` off on the first deploy. Run `./scripts/preflight.sh` as the deployment account.
+5. In GitHub, create the `staging` environment and restrict its deployment branches to `staging`. Add these environment secrets.
+
+   | Secret                           | Value                                                                                      |
+   | -------------------------------- | ------------------------------------------------------------------------------------------ |
+   | `STAGING_DEPLOY_HOST`            | Staging SSH hostname or IP                                                                 |
+   | `STAGING_DEPLOY_PORT`            | Staging SSH port, normally `22`                                                            |
+   | `STAGING_DEPLOY_USER`            | Staging deployment account                                                                 |
+   | `STAGING_DEPLOY_SSH_PRIVATE_KEY` | Dedicated Actions-to-staging SSH key, with the public key authorized on the host           |
+   | `STAGING_DEPLOY_SSH_KNOWN_HOSTS` | Verified staging host ED25519 entry in the same format as the main-branch deployment above |
+
+6. In the repository's **Settings → Secrets and variables → Actions → Variables**, set the repository variable `STAGING_DEPLOY_ENABLED=true`. Push or merge to `staging` to trigger the first deployment. Verify the job succeeded, `logs/deployment-state.env` reports `DEPLOYMENT_STATUS=stable` with `CURRENT_VERSION` matching the first 12 characters of the GitHub SHA, and `https://<staging-dialer-host>/api/health/ready` succeeds.
+
+The host fetches `origin/staging` and checks that the requested SHA is still its tip before updating the checkout. If a newer push supersedes a queued or rerun job, that job stops before deployment. The current branch tip goes through the same backup, migrations, runtime health, and smoke gates as a normal deploy. If coordinated calling is later enabled on staging, follow the drain steps below before an update.
+
 ## Certificate Renewal Safety
 
 The daily renewal job runs with the deterministic tool `PATH` captured by its installer and takes the shared host-operation lock. The backup installer records the actual Node.js, Docker, `flock`, and, when configured, AWS CLI directories; missing or non-absolute executable paths fail installation. Certbot may update certificate files, but proxy reload and Coturn recreation happen only when the current certificate fingerprint differs from `logs/applied-certificate.sha256`. An unchanged certificate produces no runtime restart.

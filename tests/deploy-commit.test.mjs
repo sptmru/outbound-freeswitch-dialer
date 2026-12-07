@@ -30,7 +30,7 @@ function git(directory, ...arguments_) {
   return result.stdout.trim();
 }
 
-test("remote deploy checks out and deploys the requested main-branch commit", async () => {
+test("remote deploy pins the requested main commit and requires the branch tip when configured", async () => {
   const directory = await mkdtemp(join(tmpdir(), "outbound-dialer-deploy-commit-"));
   const remote = join(directory, "remote.git");
   const source = join(directory, "source");
@@ -83,21 +83,46 @@ test("remote deploy checks out and deploys the requested main-branch commit", as
     git(source, "push", "origin", "main");
 
     assert.equal(spawnSync("git", ["clone", remote, target]).status, 0);
-    const result = spawnSync("bash", [deployCommitScript, firstSha], {
-      encoding: "utf8",
-      env: isolatedHostOperationEnvironment({
-        DEPLOYED_SHA_FILE: deployedShaFile,
-        DEPLOY_ROOT_DIR: target,
-        NVM_DIR: nvmDirectory,
-        NVM_FAKE_BIN: nvmBin,
-        PATH: toolPath
-      })
-    });
+    const deploy = (sha, overrides = {}) =>
+      spawnSync("bash", [deployCommitScript, sha], {
+        encoding: "utf8",
+        env: isolatedHostOperationEnvironment({
+          DEPLOYED_SHA_FILE: deployedShaFile,
+          DEPLOY_ROOT_DIR: target,
+          NVM_DIR: nvmDirectory,
+          NVM_FAKE_BIN: nvmBin,
+          PATH: toolPath,
+          ...overrides
+        })
+      });
 
+    const result = deploy(firstSha);
     assert.equal(result.status, 0, result.stderr || result.stdout);
     assert.equal(await readFile(deployedShaFile, "utf8"), `${firstSha}\n`);
     assert.equal(git(target, "rev-parse", "HEAD"), firstSha);
     assert.match(result.stdout, /Using v22\.13\.0 and npm 10\.9\.2/);
+
+    git(source, "switch", "-c", "staging", firstSha);
+    await writeFile(join(source, "release.txt"), "staging release\n");
+    git(source, "add", "release.txt");
+    git(source, "commit", "-m", "staging release");
+    const stagingSha = git(source, "rev-parse", "HEAD");
+    git(source, "push", "origin", "staging");
+
+    const stagingEnvironment = {
+      DEPLOY_BRANCH: "staging",
+      DEPLOY_REQUIRE_BRANCH_TIP: "true"
+    };
+    const stagingResult = deploy(stagingSha, stagingEnvironment);
+    assert.equal(stagingResult.status, 0, stagingResult.stderr || stagingResult.stdout);
+    assert.equal(await readFile(deployedShaFile, "utf8"), `${stagingSha}\n`);
+    assert.equal(git(target, "rev-parse", "HEAD"), stagingSha);
+
+    const staleResult = deploy(firstSha, stagingEnvironment);
+    assert.notEqual(staleResult.status, 0);
+    assert.match(staleResult.stderr, /is no longer the tip of origin\/staging/);
+    assert.equal(await readFile(deployedShaFile, "utf8"), `${stagingSha}\n`);
+    assert.equal(git(target, "rev-parse", "HEAD"), stagingSha);
   } finally {
     await rm(directory, { force: true, recursive: true });
   }

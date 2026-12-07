@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, staging]
 
 permissions:
   contents: read
@@ -146,3 +146,67 @@ jobs:
             -o StrictHostKeyChecking=yes \
             "${DEPLOY_USER}@${DEPLOY_HOST}" \
             "/opt/outbound-dialer/scripts/deploy-commit.sh '${TARGET_SHA}'"
+
+  deploy-staging:
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/staging' &&
+      vars.STAGING_DEPLOY_ENABLED == 'true'
+    needs: [quality, browser]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment:
+      name: staging
+    concurrency:
+      group: staging
+      queue: max
+      cancel-in-progress: false
+    steps:
+      - name: Deploy to staging
+        shell: bash
+        env:
+          STAGING_DEPLOY_HOST: ${{ secrets.STAGING_DEPLOY_HOST }}
+          STAGING_DEPLOY_PORT: ${{ secrets.STAGING_DEPLOY_PORT }}
+          STAGING_DEPLOY_USER: ${{ secrets.STAGING_DEPLOY_USER }}
+          STAGING_DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.STAGING_DEPLOY_SSH_PRIVATE_KEY }}
+          STAGING_DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.STAGING_DEPLOY_SSH_KNOWN_HOSTS }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          for name in STAGING_DEPLOY_HOST STAGING_DEPLOY_PORT STAGING_DEPLOY_USER STAGING_DEPLOY_SSH_PRIVATE_KEY STAGING_DEPLOY_SSH_KNOWN_HOSTS; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "Missing required staging secret ${name}" >&2
+              exit 1
+            fi
+          done
+          [[ "${STAGING_DEPLOY_PORT}" =~ ^[0-9]+$ ]] || {
+            echo "STAGING_DEPLOY_PORT must be numeric" >&2
+            exit 1
+          }
+
+          install -m 700 -d "${HOME}/.ssh"
+          umask 077
+          printf '%s\n' "${STAGING_DEPLOY_SSH_PRIVATE_KEY}" > "${HOME}/.ssh/staging-deploy"
+          printf '%s\n' "${STAGING_DEPLOY_SSH_KNOWN_HOSTS}" > "${HOME}/.ssh/staging-known-hosts"
+
+          known_hosts_target="${STAGING_DEPLOY_HOST}"
+          if [[ "${STAGING_DEPLOY_PORT}" != "22" ]]; then
+            known_hosts_target="[${STAGING_DEPLOY_HOST}]:${STAGING_DEPLOY_PORT}"
+          fi
+          if ! ssh-keygen -F "${known_hosts_target}" -f "${HOME}/.ssh/staging-known-hosts" |
+            grep -qE '[[:space:]]ssh-ed25519[[:space:]]'; then
+            echo "STAGING_DEPLOY_SSH_KNOWN_HOSTS must contain the pinned ED25519 key for the staging SSH host and port" >&2
+            exit 1
+          fi
+
+          ssh \
+            -i "${HOME}/.ssh/staging-deploy" \
+            -p "${STAGING_DEPLOY_PORT}" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o HostKeyAlgorithms=ssh-ed25519 \
+            -o UserKnownHostsFile="${HOME}/.ssh/staging-known-hosts" \
+            -o GlobalKnownHostsFile=/dev/null \
+            "${STAGING_DEPLOY_USER}@${STAGING_DEPLOY_HOST}" \
+            "DEPLOY_BRANCH=staging DEPLOY_REQUIRE_BRANCH_TIP=true DEPLOY_PULL=false /opt/outbound-dialer/scripts/deploy-commit.sh '${TARGET_SHA}'"
