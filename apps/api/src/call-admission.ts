@@ -294,7 +294,11 @@ export class CallAdmission {
  */
 export async function withCallAdmission<T>(
   client: pg.PoolClient,
-  input: AdmissionResources & { startsCall?: boolean; allowPausedReplay?: boolean },
+  input: AdmissionResources & {
+    startsCall?: boolean;
+    newOutboundCall?: boolean;
+    allowPausedReplay?: boolean;
+  },
   work: (admission: CallAdmission) => Promise<T>
 ): Promise<T> {
   const discovered = await discoverAdmissionResources(client, input);
@@ -305,7 +309,7 @@ export async function withCallAdmission<T>(
     await client.query("set local statement_timeout='500ms'");
     await client.query("set local idle_in_transaction_session_timeout='1000ms'");
     let startPaused = false;
-    if (input.startsCall) {
+    if (input.startsCall || input.newOutboundCall) {
       await client.query(
         "insert into system_settings(key,value_json) values('ops.call_start_paused','false') on conflict(key) do nothing"
       );
@@ -313,6 +317,15 @@ export async function withCallAdmission<T>(
         "select value_json='true'::jsonb as paused from system_settings where key='ops.call_start_paused' for share"
       );
       startPaused = Boolean(maintenance.rows[0]?.paused);
+      if (input.newOutboundCall) {
+        await client.query(
+          "insert into system_settings(key,value_json) values('ops.call_deploy_draining','false') on conflict(key) do nothing"
+        );
+        const deploy = await client.query(
+          "select value_json='true'::jsonb as paused from system_settings where key='ops.call_deploy_draining' for share"
+        );
+        startPaused ||= Boolean(deploy.rows[0]?.paused);
+      }
       if (startPaused && !input.allowPausedReplay) throw new AdmissionError("maintenance");
     }
     const lockStarted = performance.now();

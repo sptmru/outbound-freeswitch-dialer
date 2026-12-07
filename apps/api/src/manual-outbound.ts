@@ -138,7 +138,7 @@ export async function admitCoordinatedOutbound(
         return await withCallAdmission(
           client,
           {
-            startsCall: true,
+            newOutboundCall: true,
             allowPausedReplay: true,
             agentIds: [actor.agent_id],
             userIds: [input.actorUserId],

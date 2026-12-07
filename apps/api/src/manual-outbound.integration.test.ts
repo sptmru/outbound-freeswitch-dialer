@@ -413,6 +413,7 @@ test("C04.2 DB/API failures roll back complete state; expiry keeps deadline caus
       "suppressed",
       "paused",
       "maintenance",
+      "deployment-drain",
       "readiness",
       "campaign",
       "manual-disabled",
@@ -447,6 +448,11 @@ test("C04.2 DB/API failures roll back complete state; expiry keeps deadline caus
           if (fail === "maintenance")
             await db.pool.query(
               "update system_settings set value_json='true' where key='ops.call_start_paused'"
+            );
+          if (fail === "deployment-drain")
+            await db.pool.query(
+              `insert into system_settings(key,value_json) values('ops.call_deploy_draining','true')
+               on conflict(key) do update set value_json=excluded.value_json`
             );
           if (fail === "readiness")
             await db.pool.query("update agent_desk_sessions set ready=false where id=$1", [f.actor.session]);
@@ -497,7 +503,10 @@ test("C04.2 DB/API failures roll back complete state; expiry keeps deadline caus
             wakeCount = db.wakes.length;
           const response = await db.api(request);
           assert.ok(response.statusCode >= 400, `${route} ${kind} ${fail}: ${response.body}`);
-          if (route === "/agent/manual-dial/start" && (fail === "suppressed" || fail === "maintenance")) {
+          if (
+            route === "/agent/manual-dial/start" &&
+            ["suppressed", "maintenance", "deployment-drain"].includes(fail)
+          ) {
             assert.equal(response.statusCode, 409);
             assert.equal(
               response.json().code,
@@ -509,7 +518,7 @@ test("C04.2 DB/API failures roll back complete state; expiry keeps deadline caus
           if (fail === "db-failure")
             await db.pool.query("drop trigger c04_fail on call_events;drop function c04_fail()");
           await db.pool.query(
-            "update system_settings set value_json='false' where key='ops.call_start_paused'"
+            "update system_settings set value_json='false' where key in ('ops.call_start_paused','ops.call_deploy_draining')"
           );
           await db.pool.query("delete from system_settings where key='calls.capacity_limits'");
           await db.pool.query("delete from suppression_entries where normalized_phone_number='+14155550100'");

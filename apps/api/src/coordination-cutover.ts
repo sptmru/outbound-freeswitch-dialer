@@ -4,13 +4,24 @@ import { sendFreeSwitchApiCommand } from "./esl.js";
 import { ingressRequest } from "./ingress-agent.js";
 import { ingressUuid } from "./ingress-journal.js";
 
+type DrainMode = "cutover" | "deploy";
+const drainLabel = (mode: DrainMode) =>
+  mode === "cutover" ? "Call coordination cutover" : "Deployment drain";
+
 export async function checkCutoverDatabase(db: pg.Pool | pg.PoolClient) {
+  await checkCallDrainDatabase(db, "cutover");
+}
+
+export async function checkCallDrainDatabase(db: pg.Pool | pg.PoolClient, mode: DrainMode) {
+  const gate =
+    mode === "cutover"
+      ? `when not exists(select 1 from system_settings where key='ops.call_start_paused' and value_json='true') then 'call starts are open'
+         when exists(select 1 from inbound_numbers where enabled) then 'an inbound number is enabled'`
+      : `when not exists(select 1 from system_settings where key='ops.call_deploy_draining' and value_json='true') then 'outbound starts are open'`;
   const {
     rows: [state]
   } = await db.query<{ blocker: string | null }>(
-    `select case
-      when not exists(select 1 from system_settings where key='ops.call_start_paused' and value_json='true') then 'call starts are open'
-      when exists(select 1 from inbound_numbers where enabled) then 'an inbound number is enabled'
+    `select case ${gate}
       when exists(select 1 from calls where ended_at is null and state not in ('completed','failed','canceled')) then 'calls remain open'
       when exists(select 1 from call_legs where ended_at is null and freeswitch_uuid is not null
         and state not in ('completed','failed','canceled','ended','hangup','released')) then 'call legs remain open'
@@ -26,12 +37,18 @@ export async function checkCutoverDatabase(db: pg.Pool | pg.PoolClient) {
         select 1 from call_command_receipt_acks a where a.operation_id=f.operation_id)) then 'unacknowledged native command receipts'
       end as blocker`
   );
-  if (state?.blocker) throw new Error(`Call coordination cutover blocked: ${state.blocker}`);
+  if (state?.blocker) throw new Error(`${drainLabel(mode)} blocked: ${state.blocker}`);
 }
 
-export async function checkCutoverSwitch(config: AppConfig) {
-  if (!config.FREESWITCH_ESL_ENABLED) throw new Error("Call coordination cutover requires ESL");
-  const command = async (value: string) => (await sendFreeSwitchApiCommand(config, value, 2000)).body.trim();
+export function drainSwitchCommand(config: AppConfig, mode: DrainMode = "cutover") {
+  if (!config.FREESWITCH_ESL_ENABLED) throw new Error(`${drainLabel(mode)} requires ESL`);
+  return async (value: string) => (await sendFreeSwitchApiCommand(config, value, 2000)).body.trim();
+}
+
+export async function checkIdleSwitch(
+  command: ReturnType<typeof drainSwitchCommand>,
+  mode: DrainMode = "cutover"
+) {
   const core = await command("global_getvar core_uuid");
   const channels = JSON.parse(await command("show channels as json"));
   if (
@@ -40,10 +57,14 @@ export async function checkCutoverSwitch(config: AppConfig) {
     (channels.rows !== undefined && (!Array.isArray(channels.rows) || channels.rows.length !== 0)) ||
     core !== (await command("global_getvar core_uuid"))
   ) {
-    throw new Error(
-      "Call coordination cutover requires a stable FreeSWITCH incarnation with no live channels"
-    );
+    throw new Error(`${drainLabel(mode)} requires a stable FreeSWITCH incarnation with no live channels`);
   }
+  return core;
+}
+
+export async function checkCutoverSwitch(config: AppConfig) {
+  const command = drainSwitchCommand(config);
+  const core = await checkIdleSwitch(command);
   const dialplan = await command("xml_locate dialplan context name public");
   if (!dialplan.includes('name="public"') || dialplan.includes("outbound-ingress.lua"))
     throw new Error(

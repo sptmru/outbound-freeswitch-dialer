@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { captureFromDump, IngressJournal, type IngressCapture } from "./ingress-journal.js";
-import { ingressRequest, startIngressAgent } from "./ingress-agent.js";
+import { ingressDeployPausePath, ingressRequest, startIngressAgent } from "./ingress-agent.js";
 import { __testing } from "./esl-events.js";
 import type { AppConfig } from "./config.js";
 import type pg from "pg";
@@ -144,6 +144,55 @@ test("D03 U: Unix control socket is private; network capture cannot ACK and unkn
     await rm(dir, { recursive: true, force: true });
   }
 });
+test("deployment maintenance fences in-flight and new captures while existing receipts settle", async () => {
+  const dir = await mkdtemp("/tmp/deploy-ingress-");
+  const socket = join(dir, "agent.sock");
+  const marker = ingressDeployPausePath(socket);
+  const stored = capture();
+  const arriving = capture();
+  const verification = new EventEmitter();
+  const started = once(verification, "started");
+  const released = once(verification, "release");
+  const agent = await startIngressAgent(
+    socket,
+    async (command) => {
+      if (command === `uuid_exists ${stored.uuid}`) return "false";
+      assert.equal(command, `uuid_dump ${arriving.uuid}`);
+      verification.emit("started");
+      await released;
+      return dump(arriving);
+    },
+    2,
+    0
+  );
+  const request = () =>
+    fetch(`http://127.0.0.1:${agent.capturePort}/capture`, {
+      method: "POST",
+      body: new URLSearchParams({ uuid: arriving.uuid })
+    });
+  try {
+    agent.journal.capture(stored);
+    const inFlight = request();
+    await started;
+    await writeFile(marker, "");
+    assert.equal(JSON.parse(await ingressRequest(socket, "/status")).capturePaused, true);
+    assert.equal((await request()).status, 503);
+    verification.emit("release");
+    assert.equal((await inFlight).status, 503);
+    assert.equal(await ingressRequest(socket, "/discover", { uuid: arriving.uuid }), "maintenance");
+    const terminal = JSON.parse(await ingressRequest(socket, "/terminal", { uuid: stored.uuid }));
+    await ingressRequest(socket, "/ack", { uuid: stored.uuid, sequence: String(terminal.sequence) });
+    assert.equal(agent.journal.status().used, 0);
+    assert.equal(JSON.parse(await ingressRequest(socket, "/status")).failures, 0);
+    await rm(marker);
+    assert.equal((await request()).status, 200);
+  } finally {
+    verification.emit("release");
+    await agent.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("D03 admits one pending capture behind terminal verification and rejects excess work", async () => {
   const dir = await mkdtemp("/tmp/d03-agent-");
   const socket = join(dir, "agent.sock");

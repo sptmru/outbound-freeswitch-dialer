@@ -10,6 +10,7 @@ type DeskRow = {
   intent: DeskCoordination["autoNextIntent"];
   ready: boolean;
   paused: boolean;
+  deployDraining: boolean;
   eligible: boolean;
 };
 
@@ -35,6 +36,7 @@ export async function readDeskCoordination(
         and d.expires_at>statement_timestamp() and d.verified_generation=d.binding_generation
         and d.verified_at>statement_timestamp()-interval '15 seconds',false) as ready,
       exists(select 1 from system_settings where key='ops.call_start_paused' and value_json='true') as paused,
+      exists(select 1 from system_settings where key='ops.call_deploy_draining' and value_json='true') as "deployDraining",
       a.availability_status='available' and not s.reconciliation_required and
         exists(select 1 from campaigns where id=$2 and status='active') and not exists(
           select 1 from call_supervisor_sessions where actor_user_id=u.id and state in ('connecting','active')) as eligible
@@ -78,6 +80,7 @@ export async function readDeskCoordination(
   if (!row) return null;
   const action = (allowed: boolean, reason: string) => ({ allowed, reason: allowed ? null : reason });
   const idle = row.ready && row.eligible && !row.paused && row.slot.state === "free";
+  const canStartOutbound = idle && !row.deployDraining;
   const automaticWait = row.intent?.state === "deferred" || Boolean(row.offer);
   return {
     contractVersion: 1,
@@ -88,8 +91,11 @@ export async function readDeskCoordination(
     transfer: row.transfer,
     autoNextIntent: row.intent,
     actions: {
-      manualStart: action(idle, "unavailable"),
-      autoNext: action(idle && !automaticWait, automaticWait ? "incoming_pending" : "unavailable"),
+      manualStart: action(canStartOutbound, "unavailable"),
+      autoNext: action(
+        canStartOutbound && !automaticWait,
+        automaticWait ? "incoming_pending" : "unavailable"
+      ),
       accept: action(idle && Boolean(row.offer), "unavailable"),
       ignore: action(row.ready && Boolean(row.offer), "unavailable"),
       transfer: action(row.ready && !row.paused && row.slot.state === "active", "unavailable")

@@ -86,8 +86,17 @@ case "${1:-}" in
     compose exec -T api node -e 'fetch("http://127.0.0.1:3000/health/ready").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))'
     set_coordination_drain false
     ;;
+  resume-deploy)
+    if [[ "${CALL_COORDINATION_ENABLED:-false}" != true ||
+          "${CURRENT_VERSION}" != "$(git -C "${ROOT_DIR}" rev-parse --short=12 HEAD)" ]]; then
+      echo "Resume deployment admission from the current stable coordinated release checkout" >&2
+      exit 1
+    fi
+    compose exec -T api node -e 'fetch("http://127.0.0.1:3000/health/ready").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))'
+    compose run --rm -T --no-deps --pull never api node apps/api/dist/deployment-drain-cli.js recover
+    ;;
   *)
-    echo "Usage: bash scripts/call-coordination.sh {pause|check-drained|activate|deactivate|start-feature-off|resume}" >&2
+    echo "Usage: bash scripts/call-coordination.sh {pause|check-drained|activate|deactivate|start-feature-off|resume|resume-deploy}" >&2
     exit 2
     ;;
 esac

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import { createServer, request } from "node:http";
+import { statSync } from "node:fs";
 import { chmod, mkdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -15,6 +16,10 @@ import { sendFreeSwitchApiCommand } from "./esl.js";
 import type { AppConfig } from "./config.js";
 export type IngressCommand = (command: string) => Promise<string>;
 const reconciliationMediaType = "application/vnd.outbound-dialer.ingress-reconciliation+json";
+export const ingressDeployPausePath = (socketPath: string) => join(dirname(socketPath), "deploy.pause");
+
+class IngressMaintenance extends Error {}
+
 export async function startIngressAgent(
   socketPath: string,
   command: IngressCommand,
@@ -25,6 +30,14 @@ export async function startIngressAgent(
   await chmod(dirname(socketPath), 0o700);
   const journal = new IngressJournal(join(dirname(socketPath), "ingress.sqlite"), slots);
   await chmod(join(dirname(socketPath), "ingress.sqlite"), 0o600);
+  const pausePath = ingressDeployPausePath(socketPath);
+  const capturePaused = () => statSync(pausePath, { throwIfNoEntry: false }) !== undefined;
+  const storeCapture = async (uuid: string) => {
+    const dump = await command(`uuid_dump ${uuid}`);
+    // A native read may already have been in flight when maintenance started.
+    if (capturePaused()) throw new IngressMaintenance();
+    return journal.capture(captureFromDump(uuid, dump));
+  };
   let verification: "capture" | "recovery" | undefined;
   let waitingCapture: (() => void) | undefined;
   let failures = 0,
@@ -69,7 +82,14 @@ export async function startIngressAgent(
             res.end(JSON.stringify(journal.reconciliationEntries()));
           } else res.end(JSON.stringify(journal.records()));
         } else if (control && req.method === "GET" && req.url === "/status") {
-          res.end(JSON.stringify({ ...journal.status(), failures, lastCaptureFailureUs }));
+          res.end(
+            JSON.stringify({
+              ...journal.status(),
+              capturePaused: capturePaused(),
+              failures,
+              lastCaptureFailureUs
+            })
+          );
         } else if (control && req.method === "GET" && req.url?.startsWith("/terminal-import?")) {
           const query = new URL(req.url, "http://localhost").searchParams;
           const uuid = query.get("uuid") ?? "";
@@ -83,9 +103,8 @@ export async function startIngressAgent(
             uuid = p.get("uuid") ?? "";
           assert.match(uuid, ingressUuid);
           if (!control && req.url === "/capture") {
-            await verify("capture", async () =>
-              journal.capture(captureFromDump(uuid, await command(`uuid_dump ${uuid}`)))
-            );
+            if (capturePaused()) throw new IngressMaintenance();
+            await verify("capture", () => storeCapture(uuid));
             res.end(`stored:${uuid}`);
           } else if (!control && req.url === "/admission") {
             res.end(journal.admission(uuid));
@@ -103,15 +122,19 @@ export async function startIngressAgent(
             res.end("acknowledged");
           } else if (control && req.url === "/discover") {
             // Discovery cannot create an unjournalled receipt after its 750ms window.
-            await verify("recovery", async () =>
-              journal.capture(captureFromDump(uuid, await command(`uuid_dump ${uuid}`)))
-            );
+            if (capturePaused()) throw new IngressMaintenance();
+            await verify("recovery", () => storeCapture(uuid));
             res.end("discovered");
           } else {
             res.writeHead(404).end();
           }
         }
       } catch (error) {
+        if (error instanceof IngressMaintenance) {
+          // Recovery can skip new discovery while still importing existing receipts.
+          res.writeHead(control && req.url === "/discover" ? 200 : 503).end("maintenance");
+          return;
+        }
         recordFailure(capture);
         // Log only allowlisted failure categories and paths, without native payloads.
         const path = ["/capture", "/terminal", "/admit", "/ack", "/admission", "/discover"].find(

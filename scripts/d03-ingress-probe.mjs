@@ -150,8 +150,44 @@ try {
   // No daemon => bounded refusal, no durable receipt and no guaranteed history.
   await pass("D03.3 unavailable journal refuses before answer", await sip());
   await startAgent();
+  const drain = (...args) =>
+    execFileSync(process.execPath, ["apps/api/dist-test/deployment-drain-cli.js", ...args], {
+      env: {
+        NODE_ENV: "test",
+        DOTENV_CONFIG_PATH: "/dev/null",
+        DATABASE_URL: `postgresql://postgres@localhost/d03?host=${join(directory, "socket")}`,
+        PGOPTIONS: f.pool.options.options,
+        JWT_SECRET: "d03-deployment-test-secret-over-thirty-two-characters",
+        FREESWITCH_ESL_HOST: config.FREESWITCH_ESL_HOST,
+        FREESWITCH_ESL_PASSWORD: config.FREESWITCH_ESL_PASSWORD,
+        FREESWITCH_INGRESS_SOCKET: socket
+      },
+      timeout: 10000
+    });
+  drain("close");
+  await stopAgent();
+  await startAgent();
+  const maintenance = await sip();
+  assert.equal((await entries()).length, 0);
+  assert.equal((await f.pool.query("select enabled from inbound_numbers")).rows[0].enabled, true);
+  drain("wait-drained", "5");
+  drain("wait-ready");
+  drain("open");
+  await f.pool.query("insert into system_settings(key,value_json) values('ops.call_start_paused','true')");
+  drain("close");
+  drain("recover");
+  assert.equal(
+    (await f.pool.query("select value_json from system_settings where key='ops.call_start_paused'")).rows[0]
+      .value_json,
+    true
+  );
+  await f.pool.query("delete from system_settings where key='ops.call_start_paused'");
   const pending = sip();
   await until(async () => (await entries()).length === 1, "product Lua durable receipt", 5000);
+  await pass(
+    "Deployment maintenance refuses ingress through journal restart and reopens the enabled DID",
+    maintenance
+  );
   const captured = (await entries())[0];
   assert.equal(await command(`uuid_exists ${captured.uuid}`), "true");
   const duplicate = await fetch("http://127.0.0.1:18093/capture", {

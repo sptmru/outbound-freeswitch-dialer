@@ -225,6 +225,9 @@ test(
     const f = await fixture(),
       workers: Awaited<ReturnType<typeof worker>>[] = [];
     try {
+      await f.pool.query(
+        "insert into system_settings(key,value_json) values('ops.call_deploy_draining','true')"
+      );
       const callId = await queued(f),
         agents: Agent[] = [],
         offers: string[] = [];

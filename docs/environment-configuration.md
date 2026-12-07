@@ -175,6 +175,7 @@ Alert receiver URLs/tokens remain deployment-managed secrets and are never retur
 - API, FreeSWITCH, Coturn, proxy, monitoring, and retention values are runtime container settings; `scripts/deploy.sh` recreates services as needed. The explicit admin override allowlist above is the exception and applies through the API.
 - `APP_VERSION` is set by deploy/rollback scripts from the Git SHA and should not be maintained in `.env`.
 - `ENV_FILE`, `DEPLOY_PULL`, `DEPLOY_NODE_VERSION`, `SKIP_DEPLOY_CHECKS`, `SKIP_PRE_DEPLOY_BACKUP`, and the `ALLOW_*` release overrides are operator controls. Pass them only for the documented procedure; do not normalize them into an ordinary production `.env`.
+- `DEPLOY_DRAIN_TIMEOUT_SECONDS` sets the coordinated deployment's initial drain deadline. It defaults to 300 seconds and accepts integers from 1 through 1800.
 - `HTTP_PORT`, `HTTPS_PORT`, `API_PUBLIC_PORT`, and `WEB_PUBLIC_PORT` are host publications. The public path should use nginx on 80/443; restrict direct API/web ports at the host/network layer until they are removed from the deployment shape.
 
 ## Change Checklist

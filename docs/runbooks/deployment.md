@@ -47,14 +47,14 @@ The script performs these steps:
 2. restricts `.env` permissions to `0600`, then validates a clean working tree, required tools/secrets, SIP trunk and SIP-secret gates, immutable FreeSWITCH image digest, alert/backup routing, and the Compose model;
 3. derives a 12-character Git SHA version and reads the previous stable deployment state;
 4. installs exact lockfile dependencies with `npm ci`, then runs the complete `npm run quality` gate unless explicitly skipped;
-5. reads the local API active-call metric and refuses a live deployment by default;
-6. creates and self-verifies an authenticated database/recordings backup unless explicitly skipped;
-7. pulls external images, builds API/FreeSWITCH/packet-capture/web/proxy with the SHA tag, renders monitoring configuration, and validates Prometheus, Alertmanager, Blackbox Exporter, Loki, and Alloy configuration with their pinned runtime binaries. `ingress-journal` uses the locally built API image with the same SHA tag and sets `pull_policy: never`;
+5. verifies the call coordination mode and checks active-call metrics on releases that require the manual drain;
+6. pulls external images, builds API/FreeSWITCH/packet-capture/web/proxy with the SHA tag, renders monitoring configuration, and validates Prometheus, Alertmanager, Blackbox Exporter, Loki, and Alloy configuration with their pinned runtime binaries. `ingress-journal` uses the locally built API image with the same SHA tag and sets `pull_policy: never`;
+7. closes admission and drains coordinated calls on supported releases, or checks the existing active-call and cutover guards. It creates and self-verifies the pre-deploy backup unless explicitly skipped, then repeats the drain check;
 8. reloads the validated Alertmanager configuration and sends a `DeploymentStarting` warning with an expected downtime of up to five minutes; this happens inside `scripts/deploy.sh` and does not depend on GitHub Actions. An upgrade fails before downtime if the running Alertmanager cannot accept the alert; an initial install without an existing Alertmanager skips it;
 9. atomically records `PENDING_VERSION` before changing runtime services or running migrations;
 10. starts PostgreSQL/FreeSWITCH, runs migrations once with the new API image, creates/rotates the least-privilege PostgreSQL exporter role, then starts the stack with health waits;
 11. ensures/renews certificates, installs deterministic certificate/backup cron jobs, verifies every in-scope non-firewall mandatory Compose service is running and every configured health check is healthy, and runs the public web plus `/api/health/ready` smoke test;
-12. promotes the pending SHA to `CURRENT_VERSION` with `DEPLOYMENT_STATUS=stable`. A failure retains `failed_deploy` plus the unconfirmed target instead of claiming the old state matches runtime.
+12. verifies the loaded inbound route revision on an automatic drain, promotes the pending SHA to `CURRENT_VERSION` with `DEPLOYMENT_STATUS=stable`, and reopens deployment admission. A failure during runtime replacement retains `failed_deploy` plus the unconfirmed target.
 
 `SKIP_DEPLOY_CHECKS`, `SKIP_PRE_DEPLOY_BACKUP`, `ALLOW_ACTIVE_CALL_DEPLOY`, `ALLOW_UNVERIFIED_ACTIVE_CALL_STATE`, `ALLOW_UNCONFIGURED_SIP_TRUNK`, `ALLOW_NO_ALERT_RECEIVER`, and `ALLOW_LOCAL_ONLY_BACKUPS` are break-glass/risk-acceptance controls. `SKIP_DEPLOY_CHECKS=true` skips `npm run quality`, but dependency installation still runs. Do not use these controls in an ordinary release; record owner, reason, time, and follow-up whenever one is used.
 
@@ -106,7 +106,7 @@ Direct pushes and merged pull requests that update `staging` run CI. The `deploy
 
 6. In the repository's **Settings → Secrets and variables → Actions → Variables**, set the repository variable `STAGING_DEPLOY_ENABLED=true`. Push or merge to `staging` to trigger the first deployment. Verify the job succeeded, `logs/deployment-state.env` reports `DEPLOYMENT_STATUS=stable` with `CURRENT_VERSION` matching the first 12 characters of the GitHub SHA, and `https://<staging-dialer-host>/api/health/ready` succeeds.
 
-The host fetches `origin/staging` and checks that the requested SHA is still its tip before updating the checkout. If a newer push supersedes a queued or rerun job, that job stops before deployment. The current branch tip goes through the same backup, migrations, runtime health, and smoke gates as a normal deploy. If coordinated calling is later enabled on staging, follow the drain steps below before an update.
+The host fetches `origin/staging` and checks that the requested SHA is still its tip before updating the checkout. If a newer push supersedes a queued or rerun job, that job stops before deployment. The current branch tip goes through the same backup, migrations, runtime health, and smoke gates as a normal deploy. If an image pull fails with `no space left on device`, check free blocks and inodes on the filesystems backing Docker and containerd on the staging host. Restore sufficient space for unpacking and the local builds before rerunning the job.
 
 ## Certificate Renewal Safety
 
@@ -285,11 +285,34 @@ test deployment before scheduling the target cutover.
    directions, terminal history and released slot/capacity. Run an outbound
    regression and record the release SHA, operator, time and results.
 
-For an update while coordination is active, disable every DID, wait for the
-disabled configuration to apply, run `bash scripts/call-coordination.sh pause`
-and use `bash scripts/call-coordination.sh check-drained` before
-`scripts/deploy.sh`. The deploy repeats the drain check. Resume and re-enable
-the pilot after checking the target release.
+For routine updates on a release with automatic drain support, run the usual
+deployment with the configured DIDs enabled. Once preparation finishes, the
+deploy closes new outbound admission in PostgreSQL and new inbound capture in
+the ingress journal. Already captured calls can still enter the queue, agents
+can answer existing offers, and established calls can finish. New inbound
+attempts can receive SIP `503 Admission unavailable` while the switch is
+running and can time out while the single switch restarts.
+
+The script waits up to `DEPLOY_DRAIN_TIMEOUT_SECONDS` (default 300, range
+1–1800) for FreeSWITCH channels, journal entries and durable call work to drain.
+It reopens admission after a pre-replacement abort if the current API is ready.
+During replacement the inbound pause is persisted in the ingress volume and the
+outbound pause in `ops.call_deploy_draining`. They are released after API
+readiness, journal availability and the loaded inbound route revision are
+verified. A failure during replacement retains both pauses for recovery.
+If the release is stable but automatic reopen failed or was interrupted, run
+`bash scripts/call-coordination.sh resume-deploy` from the stable release checkout.
+This keeps any separate operator pause in effect. For a pending or failed
+replacement, resolve the unconfirmed runtime before resuming.
+An emergency restore of a backup taken during a deployment can restore a
+closed outbound gate. After coordinated service is stable, use
+`resume-deploy` to verify ingress and clear the deployment pause.
+
+For the first upgrade from a coordinated release without automatic drain
+support, disable every DID and wait for the disabled configuration to apply.
+Run `bash scripts/call-coordination.sh pause` and
+`bash scripts/call-coordination.sh check-drained` from the stable release,
+then deploy. After confirming the new release, resume and re-enable the pilot.
 
 For feature-off recovery or rollback, disable all DIDs and verify the loaded
 configuration, pause new work and leave the API, FreeSWITCH and journal running
