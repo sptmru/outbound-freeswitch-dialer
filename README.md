@@ -90,6 +90,8 @@ Authenticated administrators can open the complete OpenAPI 3.1 documentation at 
 npm --workspace @outbound-dialer/api run openapi:generate
 ```
 
+See [Audio transcription](docs/audio-transcription.md) for Groq setup and a file upload example.
+
 Validate the Compose model with example values:
 
 ```bash

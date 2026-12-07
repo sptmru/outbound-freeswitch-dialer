@@ -8,6 +8,7 @@ import { validationErrorResponse } from "./validation.js";
 import { registerAdminAudit } from "./admin-audit.js";
 import { registerApiDocumentation } from "./api-documentation.js";
 import { startAgentRegistrationReconciler } from "./agent-registrations.js";
+import { registerAudioTranscriptionRoutes } from "./audio-transcription.js";
 import { registerAuthRoutes, requireUser } from "./auth/routes.js";
 import { startCallRecordingFinalizer } from "./call-recording-finalizer.js";
 import { loadConfig } from "./config.js";
@@ -42,6 +43,7 @@ const config = loadConfig();
 const app = Fastify({
   logger: {
     level: config.LOG_LEVEL,
+    redact: ["busboyOptions.headers"],
     serializers: {
       req(request) {
         return {
@@ -139,6 +141,7 @@ registerAdminAudit(app, config, pool);
 registerHealthRoutes(app, config, pool);
 registerMetrics(app, config, pool);
 registerAuthRoutes(app, config, pool);
+registerAudioTranscriptionRoutes(app, config, pool);
 registerLiveEventRoutes(app, config, pool, liveEventHub);
 
 app.get("/", async () => ({

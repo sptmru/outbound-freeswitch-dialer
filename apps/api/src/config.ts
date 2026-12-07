@@ -86,6 +86,7 @@ const envSchema = z.object({
   FREESWITCH_GENERATED_CONFIG_DIR: z.string().default("/var/lib/outbound-dialer/freeswitch"),
   VOICEMAIL_RECORDINGS_STORAGE_DIR: z.string().default("/var/lib/freeswitch/storage/recordings"),
   VOICEMAIL_UPLOAD_MAX_BYTES: z.coerce.number().int().min(1_000_000).max(268_435_456).default(67_108_864),
+  GROQ_API_KEY: z.string().trim().optional(),
   VOICEMAIL_DROP_START_TIMEOUT_SECONDS: z.coerce.number().int().min(10).max(900).default(120),
   CALL_RECORDINGS_STORAGE_DIR: z.string().default("/var/lib/freeswitch/storage/recordings/calls"),
   PCAP_CAPTURE_ENABLED: z

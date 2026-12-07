@@ -4,6 +4,7 @@ import SwaggerParser from "@apidevtools/swagger-parser";
 import Fastify from "fastify";
 import type pg from "pg";
 import { registerApiDocumentation } from "./api-documentation.js";
+import { registerAudioTranscriptionRoutes } from "./audio-transcription.js";
 import { registerAuthRoutes } from "./auth/routes.js";
 import type { AppConfig } from "./config.js";
 import { registerDashboardRoutes } from "./dashboard/routes.js";
@@ -93,6 +94,7 @@ test("documents every registered API route with request and response contracts",
   registerHealthRoutes(app, config, pool);
   registerMetrics(app, config, pool);
   registerAuthRoutes(app, config, pool);
+  registerAudioTranscriptionRoutes(app, config, pool);
   registerDashboardRoutes(app, config, pool);
   registerLiveEventRoutes(app, config, pool, createLiveEventHub());
   app.get("/", async () => ({ service: "outbound-dialer-api", status: "ok" }));
@@ -139,6 +141,21 @@ test("documents every registered API route with request and response contracts",
 
   const upload = document.paths["/admin/recordings"].post;
   assert.equal(upload.requestBody.content["multipart/form-data"].schema.properties.file.format, "binary");
+
+  const transcription = document.paths["/admin/audio/transcriptions"].post;
+  const transcriptionForm = transcription.requestBody.content["multipart/form-data"].schema;
+  assert.deepEqual(transcriptionForm.required, ["file"]);
+  assert.equal(transcriptionForm.properties.file.format, "binary");
+  assert.equal(transcriptionForm.properties.language.pattern, "^[a-z]{2}$");
+  assert.equal(
+    transcription.responses[200].content["application/json"].schema.properties.text.type,
+    "string"
+  );
+  assert.ok(transcription.responses[429].headers?.["Retry-After"]);
+  assert.deepEqual(
+    Object.keys(transcription.responses).map(Number),
+    [200, 400, 401, 403, 413, 415, 429, 500, 502, 503, 504]
+  );
 
   const campaignRecordingExport = document.paths["/admin/campaigns/{campaignId}/recordings.zip"].get;
   assert.equal(campaignRecordingExport.parameters[0].schema.format, "uuid");
@@ -192,7 +209,10 @@ type OpenApiOperation = {
   description: string;
   parameters: Array<{ name: string; schema: TestSchema }>;
   requestBody: { content: Record<string, { schema: TestSchema }> };
-  responses: Record<number, { content: Record<string, { schema: TestSchema }> }>;
+  responses: Record<
+    number,
+    { content: Record<string, { schema: TestSchema }>; headers?: Record<string, unknown> }
+  >;
 };
 
 type OpenApiDocument = {
@@ -203,5 +223,8 @@ type OpenApiDocument = {
 type TestSchema = {
   $ref?: string;
   format?: string;
+  pattern?: string;
+  required?: string[];
+  type?: string;
   properties: Record<string, TestSchema>;
 };

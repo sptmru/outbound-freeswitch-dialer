@@ -82,7 +82,7 @@ import { AdmissionError } from "../call-admission.js";
 import { ExecutionError } from "../call-executor.js";
 import { CapacityError } from "../call-capacity.js";
 import { admitNativeCallControl, CallControlError } from "../native-call-control.js";
-import { requireUser } from "../auth/routes.js";
+import { requireAdmin, requireUser } from "../auth/routes.js";
 import { registerInboundAdminRoutes } from "./inbound-admin.js";
 import { registerDeskSessionRoutes } from "./desk-sessions.js";
 import { registerServiceInviteRoutes } from "./service-invites.js";
@@ -2401,24 +2401,6 @@ async function recordCampaignRecordingExportAudit(
       JSON.stringify({ action: "campaign_recordings_export_started", ...details })
     ]
   );
-}
-
-async function requireAdmin(
-  request: FastifyRequest,
-  reply: FastifyReply,
-  config: AppConfig,
-  pool: pg.Pool
-): Promise<PublicUser | null> {
-  const user = await requireUser(request, config, pool);
-  if (!user) {
-    reply.code(401).send({ message: "Unauthorized" });
-    return null;
-  }
-  if (user.role !== "admin") {
-    reply.code(403).send({ message: "Admin role required" });
-    return null;
-  }
-  return toPublicUser(user);
 }
 
 async function appendAdminAuditMetadata(

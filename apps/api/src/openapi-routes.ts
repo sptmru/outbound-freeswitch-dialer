@@ -13,6 +13,7 @@ type RouteOptions = {
   success?: JsonSchema;
   successStatus?: number;
   errors?: number[];
+  errorResponses?: Record<number, JsonSchema>;
   consumes?: string[];
   produces?: string[];
 };
@@ -93,7 +94,7 @@ function add(
     querystring: options.querystring,
     consumes: options.consumes,
     produces: options.produces,
-    response
+    response: { ...response, ...options.errorResponses }
   });
 }
 
@@ -948,6 +949,53 @@ add(
       recordingId: { anyOf: [uuid("Assigned recording"), { type: "null" }] }
     }),
     errors: [...adminErrors, 404, 409]
+  }
+);
+
+add(
+  "POST",
+  "/admin/audio/transcriptions",
+  "Transcribe an audio file",
+  "Uploads one audio file to Groq Whisper Large V3 Turbo and returns the transcript in the original language in the same response. Requires an administrator and a configured GROQ_API_KEY. The API does not store the file or transcript.",
+  {
+    body: object(
+      {
+        file: {
+          type: "string",
+          format: "binary",
+          description: "Non-empty FLAC, M4A, MP3, MP4, MPEG, MPGA, OGG, WAV, or WebM, up to 25 MB"
+        },
+        language: {
+          type: "string",
+          pattern: "^[a-z]{2}$",
+          description:
+            "Optional lowercase ISO 639-1 input language code, such as ru or en. Defaults to automatic detection."
+        }
+      },
+      ["file"]
+    ),
+    consumes: ["multipart/form-data"],
+    success: object({ text: { type: "string", description: "Transcribed speech in the input language" } }),
+    errors: [401, 403, 500],
+    errorResponses: {
+      400: { ...error, description: "Invalid multipart form, audio file, or language" },
+      413: { ...error, description: "Multipart limits or maximum file size exceeded" },
+      415: { ...error, description: "Request must use multipart/form-data" },
+      429: {
+        ...error,
+        description: "Groq rate limit exceeded",
+        headers: {
+          "Retry-After": {
+            type: "integer",
+            minimum: 0,
+            description: "Seconds to wait, when provided by Groq"
+          }
+        }
+      },
+      502: { ...error, description: "Groq request failed or returned an invalid response" },
+      503: { ...error, description: "Groq API key is not configured" },
+      504: { ...error, description: "Groq did not respond within the 45-second provider timeout" }
+    }
   }
 );
 

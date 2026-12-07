@@ -1,8 +1,9 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import type {
   CreateUserRequest,
   DeleteResponse,
+  PublicUser,
   UpdateUserRequest,
   UpdateUserResponse
 } from "@outbound-dialer/shared";
@@ -510,6 +511,24 @@ export async function requireUser(request: FastifyRequest, config: AppConfig, po
 
   const user = await findUserById(pool, payload.sub);
   return !user || user.is_active === false || user.auth_version !== payload.ver ? null : user;
+}
+
+export async function requireAdmin(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  config: AppConfig,
+  pool: pg.Pool
+): Promise<PublicUser | null> {
+  const user = await requireUser(request, config, pool);
+  if (!user) {
+    reply.code(401).send({ message: "Unauthorized" });
+    return null;
+  }
+  if (user.role !== "admin") {
+    reply.code(403).send({ message: "Admin role required" });
+    return null;
+  }
+  return toPublicUser(user);
 }
 
 function sessionCookieOptions(config: AppConfig) {
