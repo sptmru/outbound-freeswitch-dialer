@@ -155,8 +155,6 @@ jobs:
     needs: [quality, browser]
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    environment:
-      name: staging
     concurrency:
       group: staging
       queue: max

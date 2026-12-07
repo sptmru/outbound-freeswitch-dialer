@@ -88,13 +88,13 @@ Migration `019_freeswitch_event_idempotency_index.sql` is explicitly non-transac
 
 ## GitHub Staging Deployment
 
-Direct pushes and merged pull requests that update `staging` run CI. The `deploy-staging` job requires successful `quality` and `browser` jobs and the repository variable `STAGING_DEPLOY_ENABLED=true`. It uses the `staging` GitHub Environment and queues one deployment at a time without interrupting an active release.
+Direct pushes and merged pull requests that update `staging` run CI. The `deploy-staging` job requires successful `quality` and `browser` jobs and the repository variable `STAGING_DEPLOY_ENABLED=true`. It reads the staging SSH settings from repository Actions secrets and queues one deployment at a time without interrupting an active release.
 
 1. Publish the release workflow and scripts to the `staging` branch in the GitHub repository that will run staging CI. Leave `STAGING_DEPLOY_ENABLED` unset or `false` during bootstrap. Protect the branch from force pushes.
 2. Provision a separate Linux host with the prerequisites above, including sufficient disk space for local image builds and backups. Give the dedicated deployment account Docker access and allow SSH from the GitHub Actions runner. Configure DNS for the staging dialer and Grafana hostnames, ACME and HTTPS access, and the media ports for the intended tests. See [Network and WebRTC configuration](aws-networking.md).
 3. Clone the same repository's `staging` branch at `/opt/outbound-dialer` on that host. Give the checkout read-only GitHub access for `git fetch`, for example with a repository deploy key. Ensure the checkout already contains this version of `scripts/deploy-commit.sh` before enabling CI.
 4. Create `/opt/outbound-dialer/.env` with mode `0600` using `.env.example` and the [Environment configuration](../environment-configuration.md). Use staging domains, addresses, application secrets, database and volumes, backup destination, and alert routing. Set `NODE_ENV=production` for the standard deployment checks. Use test data and a staging SIP trunk or the documented `ALLOW_UNCONFIGURED_SIP_TRUNK=true` setting for an approved deployment without a provider. Leave `CALL_COORDINATION_ENABLED`, `FREESWITCH_INGRESS_ENABLED`, and `FREESWITCH_INBOUND_CONFIG_ENABLED` off on the first deploy. Run `./scripts/preflight.sh` as the deployment account.
-5. In GitHub, create the `staging` environment and restrict its deployment branches to `staging`. Add these environment secrets.
+5. In the repository's **Settings → Secrets and variables → Actions → Secrets**, add these repository secrets. Use a dedicated SSH key and deployment account scoped to the staging host.
 
    | Secret                           | Value                                                                                      |
    | -------------------------------- | ------------------------------------------------------------------------------------------ |
