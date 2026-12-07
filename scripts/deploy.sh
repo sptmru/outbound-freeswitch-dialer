@@ -152,7 +152,7 @@ if [[ "${automatic_drain}" == true ]]; then
 fi
 check_upgrade_drain "${DEPLOY_DRAIN_TIMEOUT_SECONDS:-300}"
 if [[ "${SKIP_PRE_DEPLOY_BACKUP:-false}" != "true" ]]; then
-  ENV_FILE="${ENV_FILE}" "${ROOT_DIR}/scripts/backup.sh"
+  ENV_FILE="${ENV_FILE}" APP_VERSION="${current_version:-${new_version}}" "${ROOT_DIR}/scripts/backup.sh"
 fi
 check_upgrade_drain 15
 ENV_FILE="${ENV_FILE}" APP_VERSION="${new_version}" "${ROOT_DIR}/scripts/notify-deploy-start.sh" "${new_version}"

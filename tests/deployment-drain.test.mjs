@@ -8,17 +8,19 @@ import test from "node:test";
 const current = "a".repeat(12);
 const target = "b".repeat(12);
 
-test("coordinated deploy drains after building, reopens on success or early abort, and holds on runtime failure", async (t) => {
-  for (const [label, failure, expectedState, reopens, supported = true] of [
+test("deploy selects the backup image and manages coordinated admission across failures", async (t) => {
+  for (const [label, failure, expectedState, reopens, options = {}] of [
     ["success", "", "stable", true],
     ["drain timeout", "wait-drained 300", "stable", true],
     ["backup failure", "backup.sh", "stable", true],
     ["runtime failure", "replace", "failed_deploy", false],
     ["route verification failure", "wait-ready", "failed_deploy", false],
     ["admission reopen failure", "open", "stable", true],
-    ["legacy coordinated release", "", "stable", false, false]
+    ["legacy coordinated release", "", "stable", false, { supported: false }],
+    ["first deployment", "", "stable", false, { freshInstall: true }]
   ]) {
     await t.test(label, async () => {
+      const { supported = true, freshInstall = false } = options;
       const directory = await mkdtemp(join(tmpdir(), "outbound-dialer-deployment-drain-"));
       try {
         const scripts = join(directory, "scripts");
@@ -35,17 +37,18 @@ test("coordinated deploy drains after building, reopens on success or early abor
         ]) {
           await copyFile(new URL(`../scripts/${name}`, import.meta.url), join(scripts, name));
         }
-        await writeFile(state, `CURRENT_VERSION=${current}\nDEPLOYMENT_STATUS=stable\n`);
+        if (!freshInstall) {
+          await writeFile(state, `CURRENT_VERSION=${current}\nDEPLOYMENT_STATUS=stable\n`);
+        }
         await writeFile(
           join(directory, ".env"),
-          "CALL_COORDINATION_ENABLED=true\nPOSTGRES_USER=test\nPOSTGRES_DB=test\nLETSENCRYPT_DOMAIN=test.invalid\n"
+          `CALL_COORDINATION_ENABLED=${!freshInstall}\nPOSTGRES_USER=test\nPOSTGRES_DB=test\nLETSENCRYPT_DOMAIN=test.invalid\n`
         );
         const stub = (path, body) =>
           writeFile(path, `#!/usr/bin/env bash\nset -eu\n${body}\n`, { mode: 0o755 });
         for (const name of [
           "preflight.sh",
           "validate-monitoring-config.sh",
-          "backup.sh",
           "notify-deploy-start.sh",
           "configure-monitoring-db-role.sh",
           "ensure-cert.sh",
@@ -56,6 +59,14 @@ test("coordinated deploy drains after building, reopens on success or early abor
         ]) {
           await stub(join(scripts, name), `echo '${name}' >> "$TRACE"; [[ "$FAIL" != '${name}' ]]`);
         }
+        await stub(
+          join(scripts, "backup.sh"),
+          `if [[ -f logs/deployment-state.env ]]; then
+  source logs/deployment-state.env
+fi
+printf '%s\\n' backup.sh "backup-version=\${APP_VERSION:-\${CURRENT_VERSION:-local}}" >> "$TRACE"
+[[ "$FAIL" != backup.sh ]]`
+        );
         await stub(join(bin, "git"), `echo ${target}`);
         await stub(join(bin, "npm"), "true");
         await stub(
@@ -102,14 +113,22 @@ fi`
           new RegExp(`CURRENT_VERSION=${!failure || failure === "open" ? target : current}`)
         );
         assert.equal(events.includes("open"), reopens);
-        if (supported) {
+        if (freshInstall) {
+          assert.ok(!events.includes("close"));
+          assert.ok(events.indexOf("build") < events.indexOf("backup.sh"));
+          assert.ok(events.indexOf("backup.sh") < events.indexOf("replace"));
+        } else if (supported) {
           assert.ok(events.indexOf("build") < events.indexOf("close"));
           assert.ok(events.indexOf("close") < events.indexOf("wait-drained 300"));
         } else {
           assert.equal(events.filter((event) => event === "legacy-check").length, 2);
           assert.ok(!events.includes("close"));
         }
-        if (!failure && supported) {
+        if (failure !== "wait-drained 300") {
+          const backupVersion = freshInstall ? target : current;
+          assert.ok(events.includes(`backup-version=${backupVersion}`), events.join("\n"));
+        }
+        if (!failure && supported && !freshInstall) {
           assert.ok(events.indexOf("wait-drained 300") < events.indexOf("backup.sh"));
           assert.ok(events.indexOf("backup.sh") < events.indexOf("wait-drained 15"));
           assert.ok(events.indexOf("wait-drained 15") < events.indexOf("replace"));
