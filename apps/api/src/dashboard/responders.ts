@@ -24,13 +24,15 @@ import { readDeskCoordination } from "./desk-coordination.js";
 export async function buildAgentDeskResponse(
   pool: pg.Pool,
   user: PublicUser,
-  selectedCampaignId?: string,
+  selectedCampaignId?: string | null,
   retryPolicy?: ContactRetryPolicy,
   coordinated = false
 ): Promise<AgentDeskResponse> {
   const [campaign, availableCampaigns, availability, activeCall, metrics, recentCalls, voicemailJobs] =
     await Promise.all([
-      getAgentCampaign(pool, selectedCampaignId, { userId: user.id, ...retryPolicy }),
+      selectedCampaignId === null
+        ? Promise.resolve(null)
+        : getAgentCampaign(pool, selectedCampaignId, { userId: user.id, ...retryPolicy }),
       getAgentCampaigns(pool, retryPolicy),
       getAgentAvailability(pool, user.id),
       coordinated ? Promise.resolve(null) : getActiveCall(pool, user.id),
@@ -49,9 +51,9 @@ export async function buildAgentDeskResponse(
       campaign: null,
       availableCampaigns,
       softphone: {
-        registered: false,
+        registered: Boolean(coordination?.session?.endpointVerified),
         microphoneAllowed: true,
-        status: ownedCall ? "in_call" : "offline"
+        status: ownedCall ? "in_call" : coordination?.session?.ready ? "ready" : "offline"
       },
       metrics,
       recentCalls,

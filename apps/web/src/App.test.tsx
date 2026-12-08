@@ -1120,6 +1120,29 @@ describe("App Agent Desk empty states", () => {
     expect(screen.queryByText("Avery Johnson")).not.toBeInTheDocument();
   });
 
+  it("keeps a ready inbound offer when an agent clears their coordinated campaign selection", async () => {
+    const selected = coordinatedDesk();
+    const unselected = coordinatedDesk();
+    unselected.campaign = null;
+    unselected.leads = [];
+    unselected.coordination!.session!.campaignId = null;
+    unselected.coordination!.actions.manualStart = { allowed: false, reason: "unavailable" };
+    apiMocks.fetchAgentDesk.mockImplementation(async (id) => (id === "" ? unselected : selected));
+    apiMocks.useSoftphoneRegistration.mockReturnValue(readyPhone(unselected));
+
+    const view = render(<App />);
+    fireEvent.change(await screen.findByRole("combobox", { name: "Campaign" }), { target: { value: "" } });
+    expect(await screen.findByText("No campaign selected")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Accept" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Start next call" })).not.toBeInTheDocument();
+    expect(window.location.search).toBe("?campaignId=");
+
+    view.unmount();
+    render(<App />);
+    expect(await screen.findByRole("combobox", { name: "Campaign" })).toHaveValue("");
+    expect(apiMocks.fetchAgentDesk).toHaveBeenLastCalledWith("");
+  });
+
   it("renders an empty lead queue for active campaigns with no leads", async () => {
     apiMocks.fetchAgentDesk.mockResolvedValue(deskResponse({ leads: [] }));
 

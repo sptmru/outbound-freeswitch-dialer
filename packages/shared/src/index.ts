@@ -210,7 +210,7 @@ export interface AgentDeskResponse {
 
 export interface UpdateAgentAvailabilityRequest {
   status: Exclude<AgentAvailabilityStatus, "wrap_up">;
-  campaignId?: string;
+  campaignId?: string | null;
 }
 
 export interface CallActionAvailability {

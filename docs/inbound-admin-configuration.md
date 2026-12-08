@@ -53,7 +53,8 @@ defaults when fields are omitted, so clients should submit all intended settings
   `noAnswerFlowVersionId`, plus `configuration`: `offerTimeoutMs`, `queueTimeoutMs`,
   `connectTimeoutMs`, `transferTimeoutMs`, `maxWaitingCalls`, `overflowPolicy` and
   nullable `overflowFlowVersionId`. The optional `earlyMediaEnabled` defaults to
-  false. See [bounds](inbound-routing-schema.md).
+  false. `routingMode` accepts `selected_campaign` (the default) and
+  `all_available_agents`. See [bounds](inbound-routing-schema.md).
   `overflowPolicy=flow` requires the version; `reject` forbids it. Audio and flow
   references must be active and owned by that campaign. A queue may intentionally
   use an older enabled immutable flow version.

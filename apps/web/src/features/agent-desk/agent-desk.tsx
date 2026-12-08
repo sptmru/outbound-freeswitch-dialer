@@ -20,13 +20,7 @@ import { actionUnavailable, conflictMessage, controllerMutation, ownedDeskMutati
 import type { EndCallRequest, ManualStartIntent } from "../../types";
 import { ActiveCall } from "./active-call";
 import { NoCampaignPanel, RecentAgentCalls, VoicemailJobs } from "./agent-activity-panels";
-import {
-  AgentNoCampaignStatus,
-  AgentStatusPanel,
-  callStartBlockedMessage,
-  useEffectiveAvailability
-} from "./agent-status";
-import type { AgentDeskWithCampaign } from "./agent-status";
+import { AgentStatusPanel, callStartBlockedMessage, useEffectiveAvailability } from "./agent-status";
 import { LeadContextPanel, LeadQueue } from "./lead-queue";
 
 export function AgentDesk({
@@ -77,7 +71,7 @@ export function AgentDesk({
 
   async function refreshDesk() {
     const captured = context;
-    const next = await fetchAgentDesk(desk.campaign?.id);
+    const next = await fetchAgentDesk(desk.campaign?.id ?? (desk.coordination ? null : undefined));
     if (mounted.current && latestContext.current === captured) onDeskChanged(next);
   }
 
@@ -122,6 +116,7 @@ export function AgentDesk({
   const availabilityStatus = useEffectiveAvailability(desk.availability);
   const autoAdvancePausedRef = useRef(availabilityStatus === "paused");
   const canStartCalls =
+    !!campaign &&
     softphone.registered &&
     (softphone.deskSession === undefined || softphone.deskSession?.ready === true) &&
     availabilityStatus === "available" &&
@@ -395,7 +390,7 @@ export function AgentDesk({
             throw error;
           // A definitive CAS rejection has sent no command. Retry only the
           // same call and reservation after reading its current authority.
-          const current = await fetchAgentDesk(campaign?.id);
+          const current = await fetchAgentDesk(campaign?.id ?? (desk.coordination ? null : undefined));
           const slot = desk.coordination?.slot;
           const currentSlot = current.coordination?.slot;
           if (!mounted.current || latestAuthority.current !== authority) throw error;
@@ -510,6 +505,7 @@ export function AgentDesk({
         />
       )}
       {desk.coordination &&
+        campaign &&
         !desk.activeCall &&
         mutation &&
         !desk.coordination.actions.manualStart.allowed && (
@@ -532,11 +528,30 @@ export function AgentDesk({
     </>
   );
 
+  const statusPanel = (
+    <AgentStatusPanel
+      canStartCalls={canStartCalls}
+      callStartPending={callNextPending}
+      desk={desk}
+      manualDialNumber={manualDialNumber}
+      mode={desk.activeCall ? "active" : "ready"}
+      onCampaignChange={onCampaignChange}
+      onAvailabilityChangeFailed={handleAvailabilityChangeFailed}
+      onAvailabilityChangeStarted={handleAvailabilityChangeStarted}
+      onDeskChanged={onDeskChanged}
+      onManualDialNumberChange={onManualDialNumberChange}
+      onStartManualCall={callManual}
+      softphone={softphone}
+    />
+  );
+
   if (!campaign) {
     return (
       <section className={desk.activeCall ? "agent-grid active-agent-grid" : "ready-desk-grid"}>
         {deskAlerts}
-        <NoCampaignPanel />
+        {!desk.activeCall && (
+          <NoCampaignPanel canSelect={Boolean(desk.coordination) && desk.availableCampaigns.length > 0} />
+        )}
         {desk.activeCall && (
           <ActiveCall
             desk={desk}
@@ -552,14 +567,12 @@ export function AgentDesk({
             transfer={transfer}
           />
         )}
-        <AgentNoCampaignStatus desk={desk} onDeskChanged={onDeskChanged} softphone={softphone} />
+        {statusPanel}
         <VoicemailJobs jobs={desk.voicemailJobs} />
         <RecentAgentCalls calls={desk.recentCalls} />
       </section>
     );
   }
-
-  const campaignDesk = desk as AgentDeskWithCampaign;
 
   if (desk.activeCall) {
     const activeLead = desk.leads.find(
@@ -607,20 +620,7 @@ export function AgentDesk({
         onCallNext={callNext}
         pending={callNextPending}
       />
-      <AgentStatusPanel
-        canStartCalls={canStartCalls}
-        callStartPending={callNextPending}
-        desk={campaignDesk}
-        manualDialNumber={manualDialNumber}
-        mode="ready"
-        onCampaignChange={onCampaignChange}
-        onAvailabilityChangeFailed={handleAvailabilityChangeFailed}
-        onAvailabilityChangeStarted={handleAvailabilityChangeStarted}
-        onDeskChanged={onDeskChanged}
-        onManualDialNumberChange={onManualDialNumberChange}
-        onStartManualCall={callManual}
-        softphone={softphone}
-      />
+      {statusPanel}
       <VoicemailJobs jobs={desk.voicemailJobs} />
       <RecentAgentCalls calls={desk.recentCalls} />
     </section>

@@ -152,3 +152,8 @@ occupied. The available FS fixture uses UDP SIP, whereas the Chromium fixture
 simulates API/SIP; combining them is not end-to-end WebRTC proof. A suitable real
 browser/FS fixture and its retained media/slot evidence are needed before closing
 D01. I01–I05 retain their own broader product, provider, load and enablement gates.
+
+A coordinated Agent Desk can choose **No campaign** while keeping its verified
+phone ready for all-available-agents queues. `GET /agent/desk?campaignId=` requests
+this projection explicitly. `PATCH /agent/availability` preserves it when
+`campaignId` is null. A selected active campaign is required for outbound calls.

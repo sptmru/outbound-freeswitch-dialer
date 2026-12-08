@@ -26,7 +26,13 @@ Eligibility uses the shared database decision: active user/campaign, availabilit
 current live Desk/revision, ready recent verified binding, reconciled free slot,
 no legacy interactive call or supervisor media session. New offers additionally
 require a non-null current Desk authentication version. A stale/unknown binding,
-occupied or uncertain slot, pause or wrong campaign cannot receive an offer.
+occupied or uncertain slot, or pause prevents an offer. The captured
+`configuration.routing_mode` determines which Desk campaigns match. With
+`selected_campaign` or an older snapshot without the field, only the queue's
+campaign matches. With `all_available_agents`, any campaign or a null Desk
+campaign matches. The queue campaign still must be active. Eligibility, Desk
+projection and Accept read the call's original route evidence, including after
+safe requeue. FIFO compares all matching queues by the same arrival and UUID.
 Maintenance takes the normal call-start shared lock and suppresses new offers;
 expiry/closure and snapshots remain available.
 

@@ -175,8 +175,8 @@ export type AgentLiveRefreshEvent = {
   occurredAt: string;
 };
 
-export async function fetchAgentDesk(campaignId?: string): Promise<AgentDeskResponse> {
-  const query = campaignId ? `?campaignId=${encodeURIComponent(campaignId)}` : "";
+export async function fetchAgentDesk(campaignId?: string | null): Promise<AgentDeskResponse> {
+  const query = campaignId === undefined ? "" : `?campaignId=${encodeURIComponent(campaignId ?? "")}`;
   return apiFetch<AgentDeskResponse>(`/agent/desk${query}`);
 }
 

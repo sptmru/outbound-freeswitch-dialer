@@ -1,3 +1,4 @@
+import { inboundRecipientSql, waitingInboundSql } from "./inbound-recipient.js";
 import type pg from "pg";
 import type { CallOfferSnapshot, DeskMutationRequest } from "@outbound-dialer/shared";
 import {
@@ -12,17 +13,15 @@ import type { DeskActor } from "./desk-sessions.js";
 import { inboundOfferBlockReason, inboundOfferTimeoutMs } from "./inbound-offer-policy.js";
 
 // FIFO ordering and all deadlines remain in PostgreSQL (microsecond precision).
-async function oldest(client: pg.PoolClient, agentId: string, campaignId: string) {
+async function oldest(client: pg.PoolClient, agentId: string, campaignId: string | null) {
   return (
     await client.query(
       `select c.id from calls c join inbound_queue_admissions q on q.call_id=c.id
-     where c.direction='inbound' and c.campaign_id=$2 and c.state='queued' and c.ended_at is null
-       and c.queue_exited_at is null and c.fallback_started_at is null and c.queue_deadline_at>clock_timestamp()
+     join campaigns p on p.id=c.campaign_id and p.status='active'
+     left join inbound_ingress_evidence e on e.call_id=c.id
+     where ${waitingInboundSql("$1", "$2")}
        and not exists(select 1 from inbound_connection_attempts x where x.call_id=c.id
          and (x.settled_at is null or x.retry_at>clock_timestamp() or x.attempt>=3))
-       and not exists(select 1 from call_offer_exclusions e where e.call_id=c.id and e.agent_id=$1)
-       and not exists(select 1 from call_offers o where o.call_id=c.id and o.agent_id=$1 and o.kind='inbound'
-         and o.state='pending' and o.deadline_at<=clock_timestamp())
      order by c.arrived_at,c.id limit 1`,
       [agentId, campaignId]
     )
@@ -54,7 +53,7 @@ export async function withOfferRecipient<T>(
             [agentId]
           )
         ).rows.map((r) => r.call_id as string);
-        const head = desk?.campaign_id ? await oldest(client, agentId, desk.campaign_id) : undefined;
+        const head = desk ? await oldest(client, agentId, desk.campaign_id) : undefined;
         return { desk, pending, head };
       };
       const found = await discover();
@@ -135,11 +134,12 @@ async function refresh(
   const user = (
     await c.query("select u.* from users u join agents a on a.user_id=u.id where a.id=$1", [agentId])
   ).rows[0];
-  const decision = desk?.campaign_id
+  const decision = desk
     ? await a.eligibility({
         agentId,
         userId: user.id,
-        campaignId: desk.campaign_id,
+        campaignId: null,
+        inbound: true,
         deskSessionId: desk.id,
         expectedRevision: desk.revision,
         bindingGeneration: desk.binding_generation
@@ -149,20 +149,39 @@ async function refresh(
   // Cancellation does not manufacture Ignore. Deadline expiry was processed first.
   await c.query(
     `with stamp as materialized(select clock_timestamp() as at)
-    update call_offers o set state='canceled',reason='eligibility_changed',closed_at=stamp.at from stamp,calls call
-    where o.call_id=call.id and o.agent_id=$1 and o.kind='inbound' and o.state='pending'
+    update call_offers o set state='canceled',reason='eligibility_changed',closed_at=stamp.at
+    from stamp,calls c join campaigns p on p.id=c.campaign_id
+    left join inbound_ingress_evidence e on e.call_id=c.id
+    where o.call_id=c.id and o.agent_id=$1 and o.kind='inbound' and o.state='pending'
       and ($2::boolean or o.desk_session_id is distinct from $3::uuid or o.desk_revision is distinct from $4::bigint
-        or o.binding_generation is distinct from $5::bigint or call.state<>'queued' or call.ended_at is not null
-        or call.queue_exited_at is not null or call.fallback_started_at is not null or call.queue_deadline_at<=stamp.at)`,
-    [agentId, blocked !== null, desk?.id ?? null, desk?.revision ?? null, desk?.binding_generation ?? null]
+        or o.binding_generation is distinct from $5::bigint or p.status<>'active'
+        or ${inboundRecipientSql("$6")} is not true or c.state<>'queued' or c.ended_at is not null
+        or c.queue_exited_at is not null or c.fallback_started_at is not null or c.queue_deadline_at<=stamp.at)`,
+    [
+      agentId,
+      blocked !== null,
+      desk?.id ?? null,
+      desk?.revision ?? null,
+      desk?.binding_generation ?? null,
+      desk?.campaign_id ?? null
+    ]
   );
   await c.query(
     `with stamp as materialized(select clock_timestamp() as at)
     update call_transfers t set state='canceled',reason='eligibility_changed',closed_at=stamp.at
     from stamp,call_offers o where o.transfer_id=t.id and t.state='offered' and o.state='pending'
-      and o.agent_id=$1 and ($2::boolean or o.desk_session_id is distinct from $3::uuid
+      and o.agent_id=$1 and ($2::boolean
+        or not exists(select 1 from campaigns where id=$6 and status='active')
+        or o.desk_session_id is distinct from $3::uuid
         or o.desk_revision is distinct from $4::bigint or o.binding_generation is distinct from $5::bigint)`,
-    [agentId, blocked !== null, desk?.id ?? null, desk?.revision ?? null, desk?.binding_generation ?? null]
+    [
+      agentId,
+      blocked !== null,
+      desk?.id ?? null,
+      desk?.revision ?? null,
+      desk?.binding_generation ?? null,
+      desk?.campaign_id ?? null
+    ]
   );
   await expireInboundOffers(c, [agentId]);
   if (!create || blocked !== null || !desk) return snapshot(c, agentId);

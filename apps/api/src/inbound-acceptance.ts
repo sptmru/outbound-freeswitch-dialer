@@ -97,6 +97,7 @@ export async function acceptInboundOffer(
         userId: actor.userId,
         campaignId: call.campaign_id,
         ...input,
+        inbound: true as const,
         offerId
       };
       const decision = await a.eligibility(eligibility);

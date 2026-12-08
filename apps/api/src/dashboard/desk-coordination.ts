@@ -1,3 +1,4 @@
+import { waitingInboundSql } from "../inbound-recipient.js";
 import type { DeskCoordination } from "@outbound-dialer/shared";
 import type pg from "pg";
 
@@ -12,6 +13,8 @@ type DeskRow = {
   paused: boolean;
   deployDraining: boolean;
   eligible: boolean;
+  outboundCampaignActive: boolean;
+  inboundWaiting: boolean;
 };
 
 /** One statement keeps the controller, offer, ownership and revision coherent. */
@@ -32,14 +35,19 @@ export async function readDeskCoordination(
       jsonb_build_object('state',s.state,'callId',s.call_id,'reservationId',s.reservation_id,
         'generation',s.generation::text) as slot,
       o.payload as offer,t.payload as transfer,i.payload as intent,
-      coalesce(d.ready and d.actor_auth_version=u.auth_version and d.campaign_id=$2
+      coalesce(d.ready and d.actor_auth_version=u.auth_version and d.campaign_id is not distinct from $2::uuid
         and d.expires_at>statement_timestamp() and d.verified_generation=d.binding_generation
-        and d.verified_at>statement_timestamp()-interval '15 seconds',false) as ready,
+        and d.verified_endpoint is not null and d.verified_at>statement_timestamp()-interval '15 seconds',false) as ready,
       exists(select 1 from system_settings where key='ops.call_start_paused' and value_json='true') as paused,
       exists(select 1 from system_settings where key='ops.call_deploy_draining' and value_json='true') as "deployDraining",
-      a.availability_status='available' and not s.reconciliation_required and
-        exists(select 1 from campaigns where id=$2 and status='active') and not exists(
-          select 1 from call_supervisor_sessions where actor_user_id=u.id and state in ('connecting','active')) as eligible
+      a.availability_status='available' and not s.reconciliation_required and not exists(
+          select 1 from call_supervisor_sessions where actor_user_id=u.id and state in ('connecting','active'))
+        and not exists(select 1 from calls where agent_id=a.id and ended_at is null and agent_released_at is null
+          and state not in ('completed','failed','canceled','agent_released')) as eligible,
+      exists(select 1 from campaigns where id=$2 and status='active') as "outboundCampaignActive",
+      exists(select 1 from calls c join campaigns p on p.id=c.campaign_id and p.status='active'
+        left join inbound_ingress_evidence e on e.call_id=c.id
+        where ${waitingInboundSql("a.id", "d.campaign_id")}) as "inboundWaiting"
     from users u join agents a on a.user_id=u.id join agent_call_slots s on s.agent_id=a.id
     left join agent_desk_sessions d on d.agent_id=a.id and d.revoked_at is null
     left join lateral (
@@ -48,16 +56,17 @@ export async function readDeskCoordination(
         'callingNumber',coalesce(case when c.direction='outbound' then c.normalized_destination_number
           else c.calling_number end,'unknown'),'closureReason',o.reason) as payload
       from call_offers o join calls c on c.id=o.call_id
+      left join inbound_ingress_evidence e on e.call_id=c.id
       left join call_transfers t on t.id=o.transfer_id
       where o.agent_id=a.id and o.state='pending' and o.deadline_at>statement_timestamp()
         and c.ended_at is null and o.desk_session_id=d.id and o.desk_revision=d.revision
-        and o.binding_generation=d.binding_generation and d.campaign_id=$2
-        and ((o.kind='inbound' and c.campaign_id=$2 and c.state='queued'
-          and c.queue_deadline_at>statement_timestamp() and c.queue_exited_at is null
+        and o.binding_generation=d.binding_generation and d.campaign_id is not distinct from $2::uuid
+        and ((o.kind='inbound' and ${waitingInboundSql("a.id", "d.campaign_id")}
+          and exists(select 1 from campaigns where id=c.campaign_id and status='active')
           and exists(select 1 from inbound_queue_admissions q join call_operations w on w.id=q.operation_id
             join call_legs l on l.call_id=q.call_id and l.type='customer'
             where q.call_id=c.id and w.state='succeeded' and l.freeswitch_uuid=c.id::text and l.ended_at is null))
-          or (o.kind='transfer' and t.state='offered' and t.deadline_at>statement_timestamp()))
+          or (o.kind='transfer' and $2 is not null and t.state='offered' and t.deadline_at>statement_timestamp()))
       limit 1
     ) o on true
     left join lateral (
@@ -79,15 +88,17 @@ export async function readDeskCoordination(
   );
   if (!row) return null;
   const action = (allowed: boolean, reason: string) => ({ allowed, reason: allowed ? null : reason });
-  const idle = row.ready && row.eligible && !row.paused && row.slot.state === "free";
-  const canStartOutbound = idle && !row.deployDraining;
-  const automaticWait = row.intent?.state === "deferred" || Boolean(row.offer);
+  const available = row.ready && row.eligible && row.slot.state === "free";
+  const idle = available && !row.paused;
+  const offer = row.offer?.kind === "inbound" && !available ? null : row.offer;
+  const canStartOutbound = idle && row.outboundCampaignActive && !row.deployDraining;
+  const automaticWait = row.intent?.state === "deferred" || Boolean(offer) || row.inboundWaiting;
   return {
     contractVersion: 1,
     revision: row.revision,
     session: row.session,
     slot: row.slot,
-    offer: row.offer,
+    offer,
     transfer: row.transfer,
     autoNextIntent: row.intent,
     actions: {
@@ -96,8 +107,8 @@ export async function readDeskCoordination(
         canStartOutbound && !automaticWait,
         automaticWait ? "incoming_pending" : "unavailable"
       ),
-      accept: action(idle && Boolean(row.offer), "unavailable"),
-      ignore: action(row.ready && Boolean(row.offer), "unavailable"),
+      accept: action(idle && Boolean(offer), "unavailable"),
+      ignore: action(row.ready && Boolean(offer), "unavailable"),
       transfer: action(row.ready && !row.paused && row.slot.state === "active", "unavailable")
     }
   };

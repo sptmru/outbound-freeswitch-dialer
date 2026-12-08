@@ -325,7 +325,15 @@ add(
   "Get Agent Desk",
   "Returns the authenticated agent workflow state, leads, active call, and recent activity.",
   {
-    querystring: object({ campaignId: optionalUuid("Selected campaign identifier") }, []),
+    querystring: object(
+      {
+        campaignId: {
+          anyOf: [optionalUuid("Selected campaign identifier"), { const: "" }],
+          description: "Pass an empty value for a Desk with no selected campaign."
+        }
+      },
+      []
+    ),
     success: ref("AgentDeskResponse"),
     errors: [400, 401, 500]
   }

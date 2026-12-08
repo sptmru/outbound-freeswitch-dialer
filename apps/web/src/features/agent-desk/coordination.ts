@@ -21,7 +21,7 @@ export function controllerMutation(
     !phone.deskSession?.ready ||
     !phone.deskSession.endpointVerified ||
     session?.revision !== phone.deskSession?.revision ||
-    session?.campaignId !== desk.campaign?.id ||
+    session?.campaignId !== (desk.campaign?.id ?? null) ||
     !session?.ready ||
     !session.endpointVerified
   )

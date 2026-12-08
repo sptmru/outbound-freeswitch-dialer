@@ -186,6 +186,7 @@ export async function prepareAutoNext(
     `select 1 from call_offers where agent_id=$1 and kind='transfer' and state='pending' and deadline_at>clock_timestamp()`,
     [agentId]
   );
+  // The captured queue mode determines priority even before dispatch creates an offer.
   if (decision.queuedCallIds.length || pendingTransfer.rowCount) {
     await c.query(
       "update agent_auto_next_intents set state='deferred',reason='incoming_pending' where id=$1",

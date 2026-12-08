@@ -16,6 +16,7 @@ import { registerCallOfferRoutes } from "./dashboard/call-offers.js";
 import { signAuthToken } from "./auth/tokens.js";
 import { registerCookieCsrfProtection, SESSION_COOKIE_NAME } from "./security.js";
 import type { AppConfig } from "./config.js";
+import { readDeskCoordination } from "./dashboard/desk-coordination.js";
 import { prepareAutoNext } from "./auto-next.js";
 import { createLiveEventHub, startDatabaseLiveEventListener } from "./live-events.js";
 const options = { skip: !process.env.TEST_DATABASE_URL, timeout: 60000 };
@@ -875,3 +876,104 @@ test(
     }
   }
 );
+
+test("Queue routing uses captured mode in Desk, FIFO and pre-offer auto-next", options, async () => {
+  const f = await fixture();
+  try {
+    const other = (
+      await f.pool.query(
+        "insert into campaigns(name,status,auto_advance_to_next_lead_enabled) values('Other','active',true) returning id"
+      )
+    ).rows[0].id;
+    const same = await f.agent(),
+      different = await f.agent(),
+      unselected = await f.agent();
+    const paused = await f.agent(),
+      notReady = await f.agent();
+    await f.pool.query("update agent_desk_sessions set campaign_id=$2 where id=$1", [
+      different.session,
+      other
+    ]);
+    await f.pool.query("update agent_desk_sessions set campaign_id=null where id=$1", [unselected.session]);
+    await f.pool.query("update agents set availability_status='paused' where id=$1", [paused.id]);
+    await f.pool.query("update agent_desk_sessions set ready=false where id=$1", [notReady.session]);
+
+    const selected = await queued(f, { arrivedUs: Date.now() * 1000 - 3000000 });
+    await f.pool.query("update inbound_queues set routing_mode='all_available_agents' where id=$1", [
+      f.queue
+    ]);
+    const incoming = await f.seed({
+      arrivedUs: Date.now() * 1000 - 2000000,
+      routeData: Buffer.from(JSON.stringify({ routing_mode: "all_available_agents" })).toString("base64url")
+    });
+    const waiting = await admitInboundQueue(f.pool, incoming.uuid);
+    await f.pool.query("update inbound_queues set routing_mode='selected_campaign' where id=$1", [f.queue]);
+    const newest = await queued(f);
+
+    assert.equal((await dispatchInboundOffers(f.pool, same.id))?.callId, selected);
+    assert.equal(await dispatchInboundOffers(f.pool, different.id), null, "waiting job holds FIFO");
+    assert.equal(
+      (await readDeskCoordination(f.pool, different.user, other))?.actions.autoNext.reason,
+      "incoming_pending"
+    );
+    const contact = (
+      await f.pool.query(
+        "insert into contacts(campaign_id,phone_number,normalized_phone_number) values($1,'+14155550199','+14155550199') returning id",
+        [other]
+      )
+    ).rows[0].id;
+    const source = (
+      await f.pool.query(
+        "insert into calls(agent_id,campaign_id,contact_id,destination_number,normalized_destination_number,state,ended_at) values($1,$2,$3,'+14155550199','+14155550199','completed',clock_timestamp()) returning id",
+        [different.id, other, contact]
+      )
+    ).rows[0].id;
+    const client = await f.pool.connect();
+    try {
+      const auto = await withCallAdmission(
+        client,
+        { agentIds: [different.id], callIds: [source] },
+        (admission) =>
+          prepareAutoNext(admission, {
+            actorUserId: different.user,
+            agentId: different.id,
+            campaignId: other,
+            intent: { ...mutation(different), startReason: "automatic", sourceCallId: source },
+            fingerprint: "a".repeat(64)
+          })
+      );
+      assert.equal(auto.result?.status, "deferred");
+    } finally {
+      client.release();
+    }
+
+    await f.pool.query(
+      "update call_operations set state='succeeded',result='{}',resolved_at=clock_timestamp(),resolution_evidence='waiting fixture' where id=$1",
+      [waiting!.id]
+    );
+    for (const [agent, campaign] of [
+      [different, other],
+      [unselected, null]
+    ] as const) {
+      const offer = await dispatchInboundOffers(f.pool, agent.id);
+      assert.equal(offer?.callId, incoming.uuid);
+      const desk = await readDeskCoordination(f.pool, agent.user, campaign);
+      assert.equal(desk?.offer?.id, offer?.id);
+      assert.equal(desk?.offer?.campaignId, f.campaign);
+      assert.equal(desk?.actions.accept.allowed, true);
+      assert.equal(desk?.actions.manualStart.allowed, campaign !== null);
+      await ignoreInboundOffer(f.pool, actor(agent), offer!.id, mutation(agent));
+      assert.equal(await dispatchInboundOffers(f.pool, agent.id), null, "newest call is campaign-scoped");
+    }
+    for (const agent of [paused, notReady]) assert.equal(await dispatchInboundOffers(f.pool, agent.id), null);
+    const first = (await readInboundOffer(f.pool, actor(same), same.session)).offer;
+    assert.equal(first?.callId, selected);
+    await ignoreInboundOffer(f.pool, actor(same), first!.id, mutation(same));
+    const second = await dispatchInboundOffers(f.pool, same.id);
+    assert.equal(second?.callId, incoming.uuid);
+    await ignoreInboundOffer(f.pool, actor(same), second!.id, mutation(same));
+    assert.equal((await dispatchInboundOffers(f.pool, same.id))?.callId, newest);
+  } finally {
+    await f.cleanup();
+  }
+});

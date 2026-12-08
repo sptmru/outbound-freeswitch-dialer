@@ -408,6 +408,7 @@ test(
         { type: "hangup" }
       ]);
       const q = await f.queue(v1.versionId);
+      assert.equal(q.configuration.routingMode, "selected_campaign");
       const n = await f.save<InboundNumberSnapshot>("POST", "numbers", {
         ...f.numberInput(q.id),
         enabled: true
@@ -476,7 +477,7 @@ test(
       const updated = await f.save<InboundQueueSnapshot>("PATCH", `queues/${q.id}`, {
         ...f.queueInput(v2.versionId),
         expectedRevision: q.revision,
-        configuration: { queueTimeoutMs: 90000 }
+        configuration: { queueTimeoutMs: 90000, routingMode: "all_available_agents" }
       });
       assert.equal(updated.apply.status, "pending");
       f.failReload();
@@ -487,7 +488,18 @@ test(
       assert.equal(failed.apply.appliedRevision, q.revision);
       assert.equal(f.loaded(), loaded);
       assert.equal(await f.publisher.reconcile(), "applied");
-      assert.equal((await f.request("GET", "queues")).json().items[0].apply.status, "applied");
+      const applied = (await f.request("GET", "queues")).json().items[0] as InboundQueueSnapshot;
+      assert.equal(applied.apply.status, "applied");
+      assert.equal(applied.configuration.routingMode, "all_available_agents");
+      const snapshots = await f.pool.query(
+        `select snapshot->'queue_snapshot'->>'routing_mode' as mode
+        from inbound_ingress_route_snapshots where number_id=$1 order by created_at`,
+        [n.id]
+      );
+      assert.deepEqual(
+        snapshots.rows.map(({ mode }) => mode),
+        ["selected_campaign", "all_available_agents"]
+      );
       assert.deepEqual((await f.pool.query("select * from inbound_ingress_evidence")).rows, evidence);
       assert.deepEqual((await f.pool.query("select * from calls")).rows, call);
       assert.deepEqual(

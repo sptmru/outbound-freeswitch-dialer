@@ -86,7 +86,7 @@ function readStoredCampaignId(): string | null {
 
 function storeSelectedCampaignId(campaignId: string | null) {
   try {
-    if (campaignId) {
+    if (campaignId !== null) {
       window.localStorage.setItem(selectedCampaignStorageKey, campaignId);
     } else {
       window.localStorage.removeItem(selectedCampaignStorageKey);
@@ -99,7 +99,7 @@ function storeSelectedCampaignId(campaignId: string | null) {
 function writeNavigationState(view: View, campaignId: string | null, replace = false) {
   const url = new URL(window.location.href);
   url.pathname = viewPaths[view];
-  if (campaignId) {
+  if (campaignId !== null) {
     url.searchParams.set("campaignId", campaignId);
   } else {
     url.searchParams.delete("campaignId");
@@ -234,7 +234,7 @@ export function App() {
       deskBackgroundRequestRef.current += 1;
       setUser(nextUser);
       setDesk((current) => (olderDesk(nextDesk, current) ? current : nextDesk));
-      const nextCampaignId = nextDesk.campaign?.id ?? null;
+      const nextCampaignId = nextDesk.campaign?.id ?? (nextDesk.coordination ? "" : null);
       const nextView: View = nextUser.role === "agent" || nextDesk.activeCall ? "desk" : view;
       setSelectedCampaignId(nextCampaignId);
       setView(nextView);
@@ -289,7 +289,7 @@ export function App() {
       if (requestId !== deskRequestRef.current) {
         return;
       }
-      const nextCampaignId = nextDesk.campaign?.id ?? null;
+      const nextCampaignId = nextDesk.campaign?.id ?? (nextDesk.coordination ? "" : null);
       setSelectedCampaignId(nextCampaignId);
       setDesk((current) => (olderDesk(nextDesk, current) ? current : nextDesk));
       writeNavigationState(activeView, nextCampaignId);
@@ -307,7 +307,7 @@ export function App() {
     deskRequestRef.current += 1;
     deskBackgroundRequestRef.current += 1;
     setDesk((current) => (olderDesk(nextDesk, current) ? current : nextDesk));
-    setSelectedCampaignId(nextDesk.campaign?.id ?? null);
+    setSelectedCampaignId(nextDesk.campaign?.id ?? (nextDesk.coordination ? "" : null));
   }
 
   function navigateToView(nextView: View) {
@@ -323,7 +323,7 @@ export function App() {
   const phoneUser = user && activeView === "desk" ? user : null;
   const phoneOptions = desk?.coordination
     ? {
-        campaignId: selectedCampaignId ?? desk.campaign?.id ?? null,
+        campaignId: (selectedCampaignId ?? desk.campaign?.id) || null,
         expectedRevision: desk.coordination.session?.revision ?? null,
         occupied: desk.coordination.slot.state !== "free",
         session: desk.coordination.session
@@ -331,6 +331,7 @@ export function App() {
     : undefined;
   const softphoneRuntime = useSoftphoneRegistration(phoneUser, phoneOptions);
   const phoneSession = softphoneRuntime.deskSession;
+  const pendingOfferId = activeView === "desk" ? desk?.coordination?.offer?.id : undefined;
   const projectionBehindPhone =
     !!phoneUser &&
     !!phoneSession?.ready &&
@@ -339,7 +340,7 @@ export function App() {
     BigInt(phoneSession.revision) > BigInt(desk.coordination.revision);
 
   useEffect(() => {
-    if (!user || (!desk?.activeCall && !projectionBehindPhone)) {
+    if (!user || (!desk?.activeCall && !pendingOfferId && !projectionBehindPhone)) {
       return undefined;
     }
 
@@ -349,7 +350,7 @@ export function App() {
       const requestId = ++deskBackgroundRequestRef.current;
       const deskVersion = deskRequestRef.current;
       try {
-        const nextDesk = await fetchAgentDesk(selectedCampaignId ?? desk.campaign?.id);
+        const nextDesk = await fetchAgentDesk(selectedCampaignId ?? desk?.campaign?.id);
         if (
           stopped ||
           requestId !== deskBackgroundRequestRef.current ||
@@ -359,7 +360,7 @@ export function App() {
           return;
         }
         setDesk((current) => (olderDesk(nextDesk, current) ? current : nextDesk));
-        setSelectedCampaignId(nextDesk.campaign?.id ?? null);
+        setSelectedCampaignId(nextDesk.campaign?.id ?? (nextDesk.coordination ? "" : null));
       } catch (refreshError) {
         if (
           stopped ||
@@ -386,7 +387,14 @@ export function App() {
       deskBackgroundRequestRef.current += 1;
       window.clearInterval(interval);
     };
-  }, [desk?.activeCall?.id, desk?.campaign?.id, selectedCampaignId, user, projectionBehindPhone]);
+  }, [
+    desk?.activeCall?.id,
+    desk?.campaign?.id,
+    selectedCampaignId,
+    user,
+    projectionBehindPhone,
+    pendingOfferId
+  ]);
 
   useEffect(() => {
     if (!user) {
@@ -415,7 +423,7 @@ export function App() {
           !deskActionPendingRef.current
         ) {
           setDesk((current) => (olderDesk(nextDesk, current) ? current : nextDesk));
-          setSelectedCampaignId(nextDesk.campaign?.id ?? null);
+          setSelectedCampaignId(nextDesk.campaign?.id ?? (nextDesk.coordination ? "" : null));
         }
 
         if (

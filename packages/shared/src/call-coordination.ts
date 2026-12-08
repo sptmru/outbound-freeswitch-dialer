@@ -220,7 +220,10 @@ export interface CoordinationErrorResponse {
   revision: DeskRevision | null;
 }
 
+export type InboundQueueRoutingMode = "selected_campaign" | "all_available_agents";
+
 export interface InboundQueueConfiguration {
+  routingMode?: InboundQueueRoutingMode;
   earlyMediaEnabled?: boolean;
   offerTimeoutMs: number;
   queueTimeoutMs: number;

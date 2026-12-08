@@ -500,10 +500,16 @@
     "required": ["message", "code", "revision"],
     "additionalProperties": false
   },
+  "InboundQueueRoutingMode": {
+    "$id": "InboundQueueRoutingMode",
+    "type": "string",
+    "enum": ["selected_campaign", "all_available_agents"]
+  },
   "InboundQueueConfiguration": {
     "$id": "InboundQueueConfiguration",
     "type": "object",
     "properties": {
+      "routingMode": { "$ref": "InboundQueueRoutingMode#" },
       "earlyMediaEnabled": { "type": "boolean" },
       "offerTimeoutMs": { "type": "number" },
       "queueTimeoutMs": { "type": "number" },
@@ -1119,7 +1125,7 @@
     "type": "object",
     "properties": {
       "status": { "type": "string", "enum": ["available", "paused"] },
-      "campaignId": { "type": "string" }
+      "campaignId": { "type": ["string", "null"] }
     },
     "required": ["status"],
     "additionalProperties": false

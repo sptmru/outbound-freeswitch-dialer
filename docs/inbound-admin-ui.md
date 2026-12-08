@@ -28,6 +28,15 @@ navigation lock. No admission, media, provider or deployment bootstrap is added.
    discards the current draft. An edit conflict preserves the draft until this
    explicit reload; review and edit the latest saved revision before resubmitting.
 
+In **Queues → Offer calls to**, **Selected campaign** offers calls to ready agents
+who have the queue's campaign selected. **All available agents** also includes ready
+agents in other campaigns and agents who choose **No campaign** in Agent Desk.
+Pause, Desk readiness, and slot availability still apply. The first successful
+Accept wins. The queue's campaign supplies contact context, history, reporting,
+waiting audio and no-answer handling. An agent's outbound selection stays in place.
+A saved mode applies to new calls once FreeSWITCH applies the queue revision.
+Waiting calls and retries keep their original mode.
+
 Uploads use the existing WAV/MP3 library and decoder. **Upload inbound audio** always
 sends `useForCampaign=false`; it cannot change outbound voicemail. The paged audio
 library is loaded completely, and selections are filtered by campaign/readiness.

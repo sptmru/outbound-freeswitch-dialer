@@ -219,7 +219,7 @@ async function counts(f: Fixture) {
   ).rows[0];
 }
 test(
-  "E02.1 DB: twenty independent claimants have one winner and fixed intent; duplicate keys/response replay",
+  "E02.1 DB: twenty mixed-campaign claimants have one winner and fixed intent; duplicate keys/response replay",
   options,
   async () => {
     const f = await fixture(),
@@ -228,11 +228,22 @@ test(
       await f.pool.query(
         "insert into system_settings(key,value_json) values('ops.call_deploy_draining','true')"
       );
-      const callId = await queued(f),
+      const other = (
+        await f.pool.query("insert into campaigns(name,status) values('Other','active') returning id")
+      ).rows[0].id;
+      const callId = await queued(f, {
+          routeData: Buffer.from(JSON.stringify({ routing_mode: "all_available_agents" })).toString(
+            "base64url"
+          )
+        }),
         agents: Agent[] = [],
         offers: string[] = [];
       for (let i = 0; i < 20; i++) {
         const a = await f.agent();
+        await f.pool.query("update agent_desk_sessions set campaign_id=$2 where id=$1", [
+          a.session,
+          [null, other, f.campaign][i % 3]
+        ]);
         agents.push(a);
         offers.push((await dispatchInboundOffers(f.pool, a.id))!.id);
       }
@@ -282,6 +293,14 @@ test(
       );
       const response = results[0].result,
         input = mutation(agents[0]);
+      const ownership = (
+        await f.pool.query(
+          `select c.campaign_id,d.campaign_id as selected from calls c
+        join agent_desk_sessions d on d.agent_id=c.agent_id where c.id=$1`,
+          [callId]
+        )
+      ).rows[0];
+      assert.deepEqual(ownership, { campaign_id: f.campaign, selected: null });
       assert.deepEqual(await acceptInboundOffer(f.pool, actor(agents[0]), offers[0], input), response);
       assert.deepEqual(await acceptInboundOffer(f.pool, actor(agents[0]), offers[0], input), response);
       await assert.rejects(

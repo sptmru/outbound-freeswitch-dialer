@@ -138,3 +138,6 @@ authenticated real API/browser integration, SIP/WebRTC/FS/RTP, provider, hosted 
 load, deployment or production acceptance is claimed by this result. Native
 source/snapshot/executor bootstrap remains the explicit staged integration
 boundary described above. No commit, push, PR or deployment was performed.
+
+While an offer is visible, Agent Desk also refreshes its current snapshot every
+two seconds so another agent’s acceptance can clear the card over a delayed event stream.

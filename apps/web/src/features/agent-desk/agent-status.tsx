@@ -8,10 +8,6 @@ import { AudioSetupPanel } from "../audio/audio-setup-panel";
 import type { SoftphoneRuntime } from "../../softphone";
 import type { AgentDeskResponse } from "../../types";
 
-export type AgentDeskWithCampaign = AgentDeskResponse & {
-  campaign: NonNullable<AgentDeskResponse["campaign"]>;
-};
-
 export function useEffectiveAvailability(
   availability: AgentDeskResponse["availability"]
 ): AgentDeskResponse["availability"]["status"] {
@@ -60,7 +56,7 @@ export function AvailabilityControl({
       onDeskChanged(
         await updateAgentAvailability({
           status: nextStatus,
-          campaignId: desk.campaign?.id
+          campaignId: desk.campaign?.id ?? (desk.coordination ? null : undefined)
         })
       );
     } catch (updateError) {
@@ -107,7 +103,7 @@ export function AgentStatusPanel({
 }: {
   canStartCalls: boolean;
   callStartPending: boolean;
-  desk: AgentDeskWithCampaign;
+  desk: AgentDeskResponse;
   manualDialNumber: string;
   mode: "ready" | "active";
   onCampaignChange: (campaignId: string) => Promise<void>;
@@ -156,22 +152,28 @@ export function AgentStatusPanel({
       <div className="surface-heading">
         <h2>Agent status</h2>
       </div>
-      <label className="campaign-selector">
-        Campaign
-        <select
-          disabled={
-            campaignPending || callStartPending || mode === "active" || desk.availableCampaigns.length <= 1
-          }
-          onChange={(event) => void changeCampaign(event.target.value)}
-          value={desk.campaign.id}
-        >
-          {desk.availableCampaigns.map((campaign) => (
-            <option key={campaign.id} value={campaign.id}>
-              {campaign.name} ({campaign.callableLeads})
-            </option>
-          ))}
-        </select>
-      </label>
+      {(desk.coordination || desk.campaign) && (
+        <label className="campaign-selector">
+          Campaign
+          <select
+            disabled={
+              campaignPending ||
+              callStartPending ||
+              mode === "active" ||
+              desk.availableCampaigns.length <= (desk.coordination ? 0 : 1)
+            }
+            onChange={(event) => void changeCampaign(event.target.value)}
+            value={desk.campaign?.id ?? ""}
+          >
+            {desk.coordination && <option value="">No campaign</option>}
+            {desk.availableCampaigns.map((campaign) => (
+              <option key={campaign.id} value={campaign.id}>
+                {campaign.name} ({campaign.callableLeads})
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {campaignError && (
         <p className="form-error" role="alert">
           {campaignError}
@@ -185,6 +187,7 @@ export function AgentStatusPanel({
           onAvailabilityChangeStarted={onAvailabilityChangeStarted}
           onDeskChanged={onDeskChanged}
         />
+        {!desk.campaign && <StatusBadge label="Manual dialing unavailable" tone="neutral" />}
       </div>
       <div className="softphone-runtime-card">
         <div className="softphone-runtime-icon">
@@ -208,7 +211,7 @@ export function AgentStatusPanel({
         )}
       </div>
       <AudioSetupPanel softphone={softphone} />
-      {desk.campaign.manualDialingEnabled && (
+      {desk.campaign?.manualDialingEnabled && (
         <form className="inline-manual-dial" onSubmit={startManualDial}>
           <label htmlFor="manual-dial-number">Manual call</label>
           <div className="inline-manual-dial-controls">
@@ -241,48 +244,7 @@ export function AgentStatusPanel({
         </form>
       )}
       <div className="status-metric-list">
-        <Metric label="Callable leads" value={desk.campaign.callableLeads} icon={Users} />
-        <Metric label="Calls today" value={desk.metrics.todayCalls} icon={PhoneForwarded} />
-        <Metric label="Blocked numbers" value={desk.metrics.suppressed} icon={Ban} />
-      </div>
-    </article>
-  );
-}
-
-export function AgentNoCampaignStatus({
-  desk,
-  onDeskChanged,
-  softphone
-}: {
-  desk: AgentDeskResponse;
-  onDeskChanged: (desk: AgentDeskResponse) => void;
-  softphone: SoftphoneRuntime;
-}) {
-  const phoneStatus = getPhoneStatusCopy(softphone);
-  return (
-    <article className="panel agent-status-panel">
-      <div className="surface-heading">
-        <h2>Agent status</h2>
-      </div>
-      <div className="status-stack">
-        {desk.activeCall ? (
-          <StatusBadge label="In call" tone="good" />
-        ) : (
-          <AvailabilityControl desk={desk} onDeskChanged={onDeskChanged} />
-        )}
-        <StatusBadge label="Manual dialing unavailable" tone="neutral" />
-      </div>
-      <div className="softphone-runtime-card">
-        <div className="softphone-runtime-icon">
-          <Mic size={17} />
-        </div>
-        <div>
-          <strong>{phoneStatus.label}</strong>
-          <span>{phoneStatus.detail}</span>
-        </div>
-      </div>
-      <div className="status-metric-list">
-        <Metric label="Callable leads" value={0} icon={Users} />
+        <Metric label="Callable leads" value={desk.campaign?.callableLeads ?? 0} icon={Users} />
         <Metric label="Calls today" value={desk.metrics.todayCalls} icon={PhoneForwarded} />
         <Metric label="Blocked numbers" value={desk.metrics.suppressed} icon={Ban} />
       </div>

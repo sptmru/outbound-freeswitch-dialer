@@ -23,6 +23,7 @@ import { VoicemailUpload } from "../recordings/voicemail-upload";
 import { deleteInbound, loadInbound, saveInbound, type Resources } from "./inbound-api";
 
 export const queueDefaults: InboundQueueConfiguration = {
+  routingMode: "selected_campaign",
   earlyMediaEnabled: false,
   offerTimeoutMs: 15000,
   queueTimeoutMs: 60000,
@@ -496,6 +497,26 @@ function InboundEditor({
                   </Field>
                   {kind === "queues" ? (
                     <>
+                      <Field label="Offer calls to">
+                        <select
+                          value={queue.configuration.routingMode ?? "selected_campaign"}
+                          onChange={(e) =>
+                            setQueue({
+                              ...queue,
+                              configuration: {
+                                ...queue.configuration,
+                                routingMode:
+                                  e.target.value === "all_available_agents"
+                                    ? "all_available_agents"
+                                    : "selected_campaign"
+                              }
+                            })
+                          }
+                        >
+                          <option value="selected_campaign">Selected campaign</option>
+                          <option value="all_available_agents">All available agents</option>
+                        </select>
+                      </Field>
                       <Field label="Waiting audio">
                         {audioSelect(queue.waitingRecordingId, (id) =>
                           setQueue({ ...queue, waitingRecordingId: id })

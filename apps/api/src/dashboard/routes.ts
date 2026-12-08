@@ -433,12 +433,12 @@ const updateSupervisorSessionSchema = z.object({
 }) satisfies z.ZodType<UpdateSupervisorSessionRequest>;
 
 const agentDeskQuerySchema = z.object({
-  campaignId: z.guid().optional()
+  campaignId: z.union([z.guid(), z.literal("").transform(() => null)]).optional()
 });
 
 const updateAgentAvailabilitySchema = z.object({
   status: z.enum(["available", "paused"]),
-  campaignId: z.guid().optional()
+  campaignId: z.guid().nullish()
 }) satisfies z.ZodType<UpdateAgentAvailabilityRequest>;
 
 export function registerDashboardRoutes(

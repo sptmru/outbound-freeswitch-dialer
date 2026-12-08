@@ -31,7 +31,8 @@ Under C01 ordered admission and database time:
    readiness, pause, occupancy, supervision and source validity. Canceled intent is
    terminal. A stale callback is never upgraded to manual.
 3. Check eligible durable queued inbound before selecting/locking any contact.
-   Offers need not exist. Persist the same intent as `deferred/incoming_pending`
+   Apply the captured routing mode so a waiting call from an all-available-agents
+   queue defers automatic work in other campaigns as well. Offers need not exist. Persist the same intent as `deferred/incoming_pending`
    without a call, attempt, operation-to-dial, slot, capacity claim or executor wake.
    Pending transfer offers also defer automatic work without declining the source.
 4. Persistent `(call_id, agent_id)` ignore/expiry exclusions apply regardless of

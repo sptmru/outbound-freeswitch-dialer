@@ -1,3 +1,4 @@
+import { inboundRecipientSql, waitingInboundSql } from "./inbound-recipient.js";
 import type pg from "pg";
 import {
   releaseAgentCallSlot,
@@ -100,11 +101,18 @@ export interface AdmissionEligibility {
   agentId: string;
   userId: string;
   campaignId: string;
+  inbound?: true;
   deskSessionId: string;
   expectedRevision: string;
   bindingGeneration: string;
   offerId?: string;
 }
+type InboundDispatchEligibility = Omit<AdmissionEligibility, "campaignId" | "inbound" | "offerId"> & {
+  campaignId: null;
+  inbound: true;
+  offerId?: never;
+};
+
 export interface EligibilityResult {
   eligible: boolean;
   reason: string | null;
@@ -142,10 +150,10 @@ export class CallAdmission {
   assertExecutionCall(callId: string) {
     this.assertCall(callId);
   }
-  async eligibility(input: AdmissionEligibility): Promise<EligibilityResult> {
+  async eligibility(input: AdmissionEligibility | InboundDispatchEligibility): Promise<EligibilityResult> {
     this.assertAgent(input.agentId);
     if (
-      !this.resources.campaignIds.includes(input.campaignId.toLowerCase()) ||
+      (input.campaignId && !this.resources.campaignIds.includes(input.campaignId.toLowerCase())) ||
       !this.resources.userIds.includes(input.userId.toLowerCase())
     )
       throw new AdmissionError("parent_not_locked");
@@ -153,13 +161,13 @@ export class CallAdmission {
     await expireInboundOffers(this.client, [input.agentId]);
     const result = await this.client.query(
       `
-      select case
+      select d.campaign_id as desk_campaign_id,case
         when not u.is_active then 'session_revoked'
-        when c.status <> 'active' then 'campaign_unavailable'
+        when (not $7 or $3::uuid is not null) and c.status is distinct from 'active' then 'campaign_unavailable'
         when a.availability_status='paused' then 'paused'
         when d.id is null or d.revoked_at is not null or d.expires_at <= clock_timestamp()
           or (d.actor_auth_version is not null and d.actor_auth_version <> u.auth_version) then 'not_controller'
-        when d.campaign_id is distinct from c.id or d.revision <> $5::bigint then 'revision_conflict'
+        when (not $7 and d.campaign_id is distinct from c.id) or d.revision <> $5::bigint then 'revision_conflict'
         when d.binding_generation <> $6::bigint or not d.ready or d.verified_generation is distinct from d.binding_generation
           or d.verified_endpoint is null or d.verified_at < clock_timestamp()-interval '15 seconds' then 'endpoint_unavailable'
         when s.agent_id is null or s.reconciliation_required then 'coordination_unavailable'
@@ -168,7 +176,7 @@ export class CallAdmission {
         when exists(select 1 from calls where agent_id=a.id and ended_at is null and agent_released_at is null
           and state not in ('completed','failed','canceled','agent_released')) then 'slot_occupied'
         else null end as reason
-      from agents a join users u on u.id=a.user_id join campaigns c on c.id=$3
+      from agents a join users u on u.id=a.user_id left join campaigns c on c.id=$3
       left join agent_desk_sessions d on d.id=$4 and d.agent_id=a.id
       left join agent_call_slots s on s.agent_id=a.id
       where a.id=$1 and u.id=$2`,
@@ -178,7 +186,8 @@ export class CallAdmission {
         input.campaignId,
         input.deskSessionId,
         input.expectedRevision,
-        input.bindingGeneration
+        input.bindingGeneration,
+        input.inbound === true
       ]
     );
     let reason: string | null = result.rows[0]?.reason ?? (result.rowCount ? null : "session_revoked");
@@ -187,13 +196,15 @@ export class CallAdmission {
         `
         select o.*,c.state as call_state,c.ended_at,c.queue_deadline_at,c.campaign_id,
           c.queue_exited_at,c.fallback_started_at,
+          ${inboundRecipientSql("$3")} as recipient,
           o.deadline_at <= clock_timestamp() as expired,
           c.queue_deadline_at <= clock_timestamp() as queue_expired,
           exists(select 1 from call_offer_exclusions e where e.call_id=o.call_id and e.agent_id=o.agent_id) as excluded,
           t.state as transfer_state,t.deadline_at <= clock_timestamp() as transfer_expired
         from call_offers o join calls c on c.id=o.call_id
+        left join inbound_ingress_evidence e on e.call_id=c.id
         left join call_transfers t on t.id=o.transfer_id where o.id=$1 and o.agent_id=$2`,
-        [input.offerId, input.agentId]
+        [input.offerId, input.agentId, result.rows[0].desk_campaign_id]
       );
       const o = offer.rows[0];
       if (o) this.assertCall(o.call_id);
@@ -213,27 +224,26 @@ export class CallAdmission {
           o.queue_expired ||
           o.queue_exited_at ||
           o.fallback_started_at ||
-          o.campaign_id !== input.campaignId)
+          o.campaign_id !== input.campaignId ||
+          !o.recipient)
       )
         reason = "offer_closed";
       else if (o.kind === "transfer" && (o.transfer_state !== "offered" || o.transfer_expired))
         reason = "offer_closed";
     }
-    const queuedCallIds: string[] = reason
-      ? []
-      : (
-          await this.client.query(
-            `
-      select c.id from calls c where c.direction='inbound' and c.campaign_id=$1 and c.state='queued'
-        and c.ended_at is null and c.queue_exited_at is null and c.fallback_started_at is null
-        and c.queue_deadline_at > clock_timestamp()
-        and not exists(select 1 from call_offer_exclusions e where e.call_id=c.id and e.agent_id=$2)
-        and not exists(select 1 from call_offers o where o.call_id=c.id and o.agent_id=$2
-          and o.kind='inbound' and o.state='pending' and o.deadline_at <= clock_timestamp())
+    const queuedCallIds: string[] =
+      reason || input.inbound
+        ? []
+        : (
+            await this.client.query(
+              `
+      select c.id from calls c join campaigns p on p.id=c.campaign_id and p.status='active'
+      left join inbound_ingress_evidence e on e.call_id=c.id
+      where ${waitingInboundSql("$2", "$1")}
       order by c.arrived_at,c.id`,
-            [input.campaignId, input.agentId]
-          )
-        ).rows.map((r) => r.id);
+              [input.campaignId, input.agentId]
+            )
+          ).rows.map((r) => r.id);
     return { eligible: !reason, reason, queuedCallIds };
   }
   async reserve(input: AdmissionEligibility, callId: string, participantId: string | null = null) {

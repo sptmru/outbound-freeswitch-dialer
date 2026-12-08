@@ -53,13 +53,21 @@ export function RecentAgentCalls({ calls }: { calls: AgentDeskResponse["recentCa
   );
 }
 
-export function NoCampaignPanel() {
+export function NoCampaignPanel({ canSelect }: { canSelect: boolean }) {
   return (
     <article className="panel no-campaign-panel">
-      <PanelHeader icon={AlertTriangle} title="No active campaign" meta="Setup" />
+      <PanelHeader
+        icon={AlertTriangle}
+        title={canSelect ? "Outbound calling" : "No active campaign"}
+        meta="Setup"
+      />
       <div className="empty-queue-state large-empty-state">
-        <strong>No active campaign is available</strong>
-        <p>Create or activate a campaign, then import leads.</p>
+        <strong>{canSelect ? "No campaign selected" : "No active campaign is available"}</strong>
+        <p>
+          {canSelect
+            ? "Select a campaign to place outbound calls."
+            : "Create or activate a campaign, then import leads."}
+        </p>
       </div>
     </article>
   );
