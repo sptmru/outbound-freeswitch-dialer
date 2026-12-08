@@ -14,8 +14,8 @@ const appUrl = "https://dialer.example.com";
 const audio = new Blob(["wav fixture"], { type: "audio/wav" });
 const userId = "11111111-1111-4111-8111-111111111111";
 
-async function fixture(t: TestContext, options: { enabled?: boolean; role?: "admin" | "agent" } = {}) {
-  const { enabled = true, role = "admin" } = options;
+async function fixture(t: TestContext, options: { env?: NodeJS.ProcessEnv; role?: "admin" | "agent" } = {}) {
+  const { env, role = "admin" } = options;
   const app = Fastify();
   t.after(() => app.close());
   await app.register(cookie);
@@ -26,7 +26,8 @@ async function fixture(t: TestContext, options: { enabled?: boolean; role?: "adm
     PUBLIC_APP_URL: appUrl,
     JWT_SECRET: "test-jwt-secret-that-is-long-enough",
     DATABASE_URL: "postgresql://localhost/test",
-    GROQ_API_KEY: enabled ? "groq-test-key" : ""
+    GROQ_API_KEY: "groq-test-key",
+    ...env
   });
   const user = {
     id: userId,
@@ -93,6 +94,43 @@ test("posts one file and language to Groq and returns only the transcript", asyn
   assert.equal(options.body.get("response_format"), "json");
 });
 
+test("posts the audio and language hint to OpenAI using only the OpenAI key", async (t) => {
+  const { provider, upload } = await fixture(t, {
+    env: { AUDIO_TRANSCRIPTION_PROVIDER: "openai", OPENAI_API_KEY: "openai-test-key" }
+  });
+  const form = audioForm();
+  form.append("language", "ru");
+  provider.mock.mockImplementationOnce(
+    async () => Response.json({ text: "Здравствуйте!", languages: [{ code: "ru" }] }),
+    0
+  );
+  const response = await upload(form);
+
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(response.headers["cache-control"], "no-store");
+  assert.deepEqual(response.json(), { text: "Здравствуйте!" });
+  assert.equal(provider.mock.callCount(), 1);
+  const [url, options] = provider.mock.calls[0].arguments;
+  assert.equal(url, "https://api.openai.com/v1/audio/transcriptions");
+  assert.equal(options?.method, "POST");
+  assert.equal(options?.redirect, "error");
+  assert.equal(new Headers(options?.headers).get("authorization"), "Bearer openai-test-key");
+  assert.ok(options?.body instanceof FormData);
+  const submittedFile = options.body.get("file");
+  assert.ok(submittedFile instanceof File);
+  assert.equal(submittedFile.name, "audio.wav");
+  assert.equal(await submittedFile.text(), await audio.text());
+  assert.deepEqual(options.body.getAll("languages[]"), ["ru"]);
+  assert.equal(options.body.has("language"), false);
+  assert.equal(options.body.get("model"), "gpt-transcribe");
+  assert.equal(options.body.has("response_format"), false);
+
+  assert.equal((await upload(audioForm())).statusCode, 200);
+  const autoDetectBody = provider.mock.calls[1].arguments[1]?.body;
+  assert.ok(autoDetectBody instanceof FormData);
+  assert.equal(autoDetectBody.has("languages[]"), false);
+});
+
 test("requires an administrator and honors session-cookie origin checks", async (t) => {
   const admin = await fixture(t);
   const agent = await fixture(t, { role: "agent" });
@@ -155,11 +193,20 @@ test("accepts the documented file size limit and rejects an extra byte", async (
   assert.equal(provider.mock.callCount(), 1);
 });
 
-test("reports provider and configuration errors without returning upstream payloads", async (t) => {
-  const disabled = await fixture(t, { enabled: false });
-  assert.equal((await disabled.upload(audioForm())).statusCode, 503);
-  assert.equal(disabled.provider.mock.callCount(), 0);
+test("requires the selected provider's key even when the other key is set", async (t) => {
+  for (const env of [
+    { AUDIO_TRANSCRIPTION_PROVIDER: "groq", GROQ_API_KEY: "", OPENAI_API_KEY: "openai-test-key" },
+    { AUDIO_TRANSCRIPTION_PROVIDER: "openai", OPENAI_API_KEY: "" }
+  ]) {
+    const disabled = await fixture(t, { env });
+    const response = await disabled.upload(audioForm());
+    assert.equal(response.statusCode, 503);
+    assert.deepEqual(response.json(), { message: "Audio transcription is not configured" });
+    assert.equal(disabled.provider.mock.callCount(), 0);
+  }
+});
 
+test("reports provider errors without returning upstream payloads", async (t) => {
   const { provider, upload } = await fixture(t);
   provider.mock.mockImplementationOnce(
     async () =>

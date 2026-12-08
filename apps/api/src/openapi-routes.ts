@@ -964,7 +964,7 @@ add(
   "POST",
   "/admin/audio/transcriptions",
   "Transcribe an audio file",
-  "Uploads one audio file to Groq Whisper Large V3 Turbo and returns the transcript in the original language in the same response. Requires an administrator and a configured GROQ_API_KEY. The API does not store the file or transcript.",
+  "Uploads one audio file to the configured provider (Groq or OpenAI) and returns the transcript in the original language in the same response. Requires an administrator and an API key for the selected provider. The API does not store the file or transcript.",
   {
     body: object(
       {
@@ -991,18 +991,18 @@ add(
       415: { ...error, description: "Request must use multipart/form-data" },
       429: {
         ...error,
-        description: "Groq rate limit exceeded",
+        description: "Transcription provider rate limit exceeded",
         headers: {
           "Retry-After": {
             type: "integer",
             minimum: 0,
-            description: "Seconds to wait, when provided by Groq"
+            description: "Seconds to wait, when provided by the transcription provider"
           }
         }
       },
-      502: { ...error, description: "Groq request failed or returned an invalid response" },
-      503: { ...error, description: "Groq API key is not configured" },
-      504: { ...error, description: "Groq did not respond within the 45-second provider timeout" }
+      502: { ...error, description: "Transcription provider request failed or returned an invalid response" },
+      503: { ...error, description: "API key for the selected transcription provider is not configured" },
+      504: { ...error, description: "Transcription provider request timed out after 45 seconds" }
     }
   }
 );

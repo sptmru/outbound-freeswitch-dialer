@@ -149,7 +149,8 @@ Trust only that deployment subnet; do not use `0.0.0.0/0`, `::/0`, or all privat
 | `CALL_LOG_RETENTION_DAYS`, `CALL_RECORDING_RETENTION_DAYS`              | Database call/event and recording retention windows.                                                                           |
 | `RETENTION_ENABLED`, `RETENTION_RUN_INTERVAL_SECONDS`                   | API retention scheduler control.                                                                                               |
 | `VOICEMAIL_UPLOAD_MAX_BYTES`, `PROXY_MAX_REQUEST_BODY_SIZE`             | Voicemail upload limit and nginx request limit.                                                                                |
-| `GROQ_API_KEY`                                                          | Optional API-only secret for [audio transcription](audio-transcription.md). Keep it server-side.                               |
+| `AUDIO_TRANSCRIPTION_PROVIDER`                                          | Provider for [audio transcription](audio-transcription.md). Accepts `groq` (default) or `openai`.                              |
+| `GROQ_API_KEY`, `OPENAI_API_KEY`                                        | API-only secrets for audio transcription. Set the key for the selected provider.                                               |
 | `PCAP_CAPTURE_ENABLED`, `PCAP_CAPTURE_INTERFACE`, `PCAP_RETENTION_DAYS` | Per-call SIP/RTP capture with terminal SIP/media isolation. Leave disabled unless approved; captures contain customer traffic. |
 | `MEDIA_TICKET_TTL_SECONDS`, `MEDIA_TICKET_MAX_LIFETIME_SECONDS`         | Short-lived scoped browser access to recordings/captures.                                                                      |
 

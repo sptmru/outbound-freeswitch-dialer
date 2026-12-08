@@ -4,22 +4,37 @@ import type pg from "pg";
 import { requireAdmin } from "./auth/routes.js";
 import type { AppConfig } from "./config.js";
 
-const GROQ_TRANSCRIPTIONS_URL = "https://api.groq.com/openai/v1/audio/transcriptions";
-const GROQ_MODEL = "whisper-large-v3-turbo";
+const providers = {
+  groq: {
+    url: "https://api.groq.com/openai/v1/audio/transcriptions",
+    model: "whisper-large-v3-turbo",
+    apiKeyEnv: "GROQ_API_KEY",
+    languageField: "language"
+  },
+  openai: {
+    url: "https://api.openai.com/v1/audio/transcriptions",
+    model: "gpt-transcribe",
+    apiKeyEnv: "OPENAI_API_KEY",
+    languageField: "languages[]"
+  }
+} as const;
 const MAX_FILE_BYTES = 25_000_000;
-const GROQ_TIMEOUT_MS = 45_000;
+const PROVIDER_TIMEOUT_MS = 45_000;
 const audioExtensions = new Set([".flac", ".m4a", ".mp3", ".mp4", ".mpeg", ".mpga", ".ogg", ".wav", ".webm"]);
 
 export function registerAudioTranscriptionRoutes(
   app: FastifyInstance,
   config: AppConfig,
   pool: pg.Pool,
-  fetchGroq: typeof fetch = fetch
+  fetchProvider: typeof fetch = fetch
 ): void {
+  const providerName = config.AUDIO_TRANSCRIPTION_PROVIDER;
+  const provider = providers[providerName];
+
   app.post("/admin/audio/transcriptions", async (request, reply) => {
     if (!(await requireAdmin(request, reply, config, pool))) return;
 
-    const apiKey = config.GROQ_API_KEY;
+    const apiKey = config[provider.apiKeyEnv];
     if (!apiKey) {
       return reply.code(503).send({ message: "Audio transcription is not configured" });
     }
@@ -29,7 +44,7 @@ export function registerAudioTranscriptionRoutes(
 
     let form: FormData | null;
     try {
-      form = await readTranscriptionForm(request);
+      form = await readTranscriptionForm(request, provider.languageField);
     } catch (error) {
       if (error instanceof Error && "statusCode" in error && error.statusCode === 413) {
         return reply
@@ -44,9 +59,12 @@ export function registerAudioTranscriptionRoutes(
       });
     }
 
-    const signal = AbortSignal.timeout(GROQ_TIMEOUT_MS);
+    form.set("model", provider.model);
+    if (providerName === "groq") form.set("response_format", "json");
+
+    const signal = AbortSignal.timeout(PROVIDER_TIMEOUT_MS);
     try {
-      const response = await fetchGroq(GROQ_TRANSCRIPTIONS_URL, {
+      const response = await fetchProvider(provider.url, {
         method: "POST",
         headers: { authorization: `Bearer ${apiKey}` },
         body: form,
@@ -92,7 +110,10 @@ export function registerAudioTranscriptionRoutes(
   });
 }
 
-async function readTranscriptionForm(request: FastifyRequest): Promise<FormData | null> {
+async function readTranscriptionForm(
+  request: FastifyRequest,
+  languageField: string
+): Promise<FormData | null> {
   const form = new FormData();
   let valid = true;
   for await (const part of request.parts({
@@ -112,13 +133,11 @@ async function readTranscriptionForm(request: FastifyRequest): Promise<FormData 
       typeof part.value === "string" &&
       /^[a-z]{2}$/.test(part.value)
     ) {
-      form.set("language", part.value);
+      form.set(languageField, part.value);
     } else {
       valid = false;
     }
   }
   if (!valid || !form.has("file")) return null;
-  form.set("model", GROQ_MODEL);
-  form.set("response_format", "json");
   return form;
 }
