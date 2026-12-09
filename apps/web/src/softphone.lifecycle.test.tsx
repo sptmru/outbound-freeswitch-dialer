@@ -5,6 +5,9 @@ import type { PublicUser } from "./types";
 const mocks = vi.hoisted(() => ({
   fetchProvisioning: vi.fn(),
   authorizeInvite: vi.fn(),
+  createHandler: vi.fn(),
+  closeHandler: vi.fn(),
+  coldHandler: vi.fn(),
   createDesk: vi.fn(),
   updateDesk: vi.fn(),
   leaveDesk: vi.fn(),
@@ -18,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   userAgents: [] as Array<{
     options: {
       delegate?: { onInvite?: (invitation: never) => void; onDisconnect?: (error?: Error) => void };
+      sessionDescriptionHandlerFactory?: (invitation: unknown) => unknown;
     };
   }>
 }));
@@ -67,6 +71,8 @@ vi.mock("sip.js", () => {
     stop() {
       return mocks.stop();
     }
+
+    getLogger() {}
   }
 
   class Registerer {
@@ -99,17 +105,25 @@ vi.mock("sip.js", () => {
     UserAgent,
     Web: {
       SessionDescriptionHandler: class {
+        constructor(_logger?: unknown, _factory?: unknown, options?: unknown) {
+          mocks.createHandler(this, options);
+        }
+
         peerConnection = Object.assign(new EventTarget(), { iceGatheringState: "gathering" });
         iceGatheringComplete = vi.fn();
         getDescription = vi.fn();
-      }
+        close = () => mocks.closeHandler(this);
+      },
+      defaultMediaStreamFactory: () => undefined,
+      defaultPeerConnectionConfiguration: () => ({}),
+      defaultSessionDescriptionHandlerFactory: () => mocks.coldHandler
     }
   };
 });
 
 import { Web } from "sip.js";
 import { useSoftphoneRegistration } from "./softphone";
-import { rememberDeskIdentity } from "./desk-session";
+import { rememberDeskIdentity, type DeskControl } from "./desk-session";
 import { coordinatedDesk } from "./test/coordination-fixtures";
 
 describe("softphone registration lifecycle", () => {
@@ -260,7 +274,7 @@ describe("softphone registration lifecycle", () => {
     unmount();
   });
 
-  async function nativePhone() {
+  async function nativePhone(initial: Partial<DeskControl> = {}) {
     setGetUserMedia(async () => mediaStream());
     const id = "10000000-0000-4000-8000-000000000001";
     const session = {
@@ -285,12 +299,60 @@ describe("softphone registration lifecycle", () => {
     });
     mocks.updateDesk.mockResolvedValue({ session, revision: "1" });
     mocks.leaveDesk.mockResolvedValue({ session: null, revision: "2" });
-    const hook = renderHook(() =>
-      useSoftphoneRegistration(user, { campaignId: null, expectedRevision: null })
+    const hook = renderHook(
+      (control) => useSoftphoneRegistration(user, { campaignId: null, expectedRevision: null, ...control }),
+      { initialProps: initial }
     );
     await waitFor(() => expect(mocks.register).toHaveBeenCalled());
     return { ...hook, session };
   }
+  it("only assigns gathered inbound candidates to the matching authorized dialog", async () => {
+    const incoming = serviceInvitation();
+    incoming.headers["X-Outbound-Dialer-Invite-Kind"] = "inbound";
+    const callId = incoming.headers["X-Outbound-Dialer-Call-ID"];
+    const { rerender, unmount } = await nativePhone({
+      pendingInbound: { callId, deadlineAt: new Date(Date.now() + 30000).toISOString() }
+    });
+    await act(async () => mocks.registerers[0].stateListener?.("Registered"));
+    expect(mocks.createHandler).toHaveBeenCalledWith(expect.anything(), {
+      peerConnectionConfiguration: { iceCandidatePoolSize: 1, iceServers: [] }
+    });
+    const [prepared] = mocks.createHandler.mock.calls[0];
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(1);
+    expect(mocks.authorizeInvite).not.toHaveBeenCalled();
+
+    const choose = mocks.userAgents[0].options.sessionDescriptionHandlerFactory!;
+    expect(choose(incoming.invitation)).not.toBe(prepared);
+    rerender({ connectingInboundCallId: callId });
+    expect(mocks.closeHandler).not.toHaveBeenCalled();
+    mocks.authorizeInvite.mockImplementationOnce(async (input) => ({ authorized: true, ...input }));
+    let selected: unknown;
+    incoming.invitation.accept.mockImplementationOnce(async () => {
+      selected = choose(incoming.invitation);
+    });
+    await act(async () => mocks.userAgents[0].options.delegate?.onInvite?.(incoming.invitation as never));
+    expect(incoming.invitation.accept).toHaveBeenCalledTimes(1);
+    expect(selected).toBe(prepared);
+    expect(choose(incoming.invitation)).not.toBe(prepared);
+    unmount();
+    expect(mocks.closeHandler).not.toHaveBeenCalled();
+  });
+
+  it("closes the prepared peer when the incoming offer disappears", async () => {
+    const { rerender, unmount } = await nativePhone({
+      pendingInbound: {
+        callId: serviceInvitation().headers["X-Outbound-Dialer-Call-ID"],
+        deadlineAt: new Date(Date.now() + 30000).toISOString()
+      }
+    });
+    await act(async () => mocks.registerers[0].stateListener?.("Registered"));
+    expect(mocks.createHandler).toHaveBeenCalledTimes(1);
+    rerender({});
+    expect(mocks.closeHandler).toHaveBeenCalledTimes(1);
+    expect(mocks.authorizeInvite).not.toHaveBeenCalled();
+    unmount();
+    expect(mocks.closeHandler).toHaveBeenCalledTimes(1);
+  });
   function serviceInvitation(operation = "20000000-0000-4000-8000-000000000001") {
     let listener: ((state: string) => void) | undefined;
     const headers: Record<string, string> = {

@@ -321,12 +321,16 @@ export function App() {
   }
 
   const phoneUser = user && activeView === "desk" ? user : null;
+  const offer = desk?.coordination?.offer;
+  const pendingInbound = offer?.kind === "inbound" && offer.state === "pending" ? offer : null;
   const phoneOptions = desk?.coordination
     ? {
         campaignId: (selectedCampaignId ?? desk.campaign?.id) || null,
         expectedRevision: desk.coordination.session?.revision ?? null,
         occupied: desk.coordination.slot.state !== "free",
-        session: desk.coordination.session
+        session: desk.coordination.session,
+        ...(pendingInbound ? { pendingInbound } : {}),
+        ...(desk.activeCall?.state === "connecting" ? { connectingInboundCallId: desk.activeCall.id } : {})
       }
     : undefined;
   const softphoneRuntime = useSoftphoneRegistration(phoneUser, phoneOptions);

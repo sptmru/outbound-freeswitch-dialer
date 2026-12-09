@@ -1,4 +1,5 @@
 import { createDeskSession, leaveDeskSession, updateDeskSession } from "./api";
+import type { CallOfferSnapshot } from "@outbound-dialer/shared";
 import type {
   CreateDeskSessionRequest,
   DeskSessionResponse,
@@ -12,6 +13,8 @@ export interface DeskControl {
   expectedRevision: string | null;
   occupied?: boolean;
   session?: DeskSessionSnapshot | null;
+  pendingInbound?: Pick<CallOfferSnapshot, "callId" | "deadlineAt">;
+  connectingInboundCallId?: string;
 }
 const deskIdentityKey = (userId: string) => `outbound_dialer_desk_identity:${userId}`;
 const deskIdentity = (session: DeskSessionSnapshot) => `${session.id}/${session.bindingGeneration}`;

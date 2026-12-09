@@ -19,7 +19,7 @@ of these headers before requesting media:
 - SIP `Call-ID`: the physical SIP dialog identifier, separate from product call ID.
 
 Missing, duplicate, malformed, foreign-session or stale-generation headers fail
-before SIP answer or peer creation. Native headers delivered to a legacy browser
+before SIP answer or attaching a peer to the dialog. Native headers delivered to a legacy browser
 mode are refused; they cannot downgrade to the feature-off auto-answer path.
 
 `POST /agent/service-invites/authorize` consumes strict `ServiceInviteRequest`
@@ -91,6 +91,13 @@ after a UDP relay candidate appears. The SDP answer preserves the browser's
 direct and TURN relay candidates. FreeSWITCH offers ICE Lite on this WebRTC leg
 so the browser nominates a reachable ICE pair. It can select a direct path or
 use a relay when direct media is blocked.
+
+When a registered Desk shows a pending inbound offer, it prepares one WebRTC
+peer with a single ICE candidate pool. The peer gathers local candidates
+without opening the microphone or answering SIP. Only the matching authorized
+inbound dialog can use it. If the offer disappears or expires before use, the
+Desk closes the peer. Remote ICE checks, DTLS and the caller bridge still
+follow acceptance.
 
 The Agent Desk refreshes the call snapshot promptly if browser audio starts
 while the inbound call is still shown as connecting. The server's confirmed

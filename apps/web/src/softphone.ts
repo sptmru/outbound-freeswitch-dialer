@@ -209,8 +209,63 @@ export function useSoftphoneRegistration(
   const browserMediaTelemetryRef = useRef<ActiveBrowserMediaTelemetry | null>(null);
   const browserRingbackRef = useRef<BrowserRingbackController | null>(null);
   const iceServersRef = useRef<RTCIceServer[]>([]);
+  const userAgentRef = useRef<UserAgent | null>(null);
+  const preparedInbound = useRef<{
+    callId: string;
+    deskSessionId: string;
+    bindingGeneration: string;
+    deadline: number;
+    handler: Web.SessionDescriptionHandler;
+  } | null>(null);
   const registrationGenerationRef = useRef(0);
   const [runtime, setRuntime] = useState<SoftphoneCoreRuntime>(idleRuntime);
+  const inboundCallId = deskControl?.pendingInbound?.callId ?? deskControl?.connectingInboundCallId;
+  const deskSessionId = deskSession?.id;
+  const deskBinding = deskSession?.bindingGeneration;
+  useEffect(() => {
+    const userAgent = userAgentRef.current;
+    const offer = deskControlRef.current?.pendingInbound;
+    if (!user || !runtime.registered || !userAgent || !deskSessionId || !deskBinding || !offer) return;
+    const deadline = Date.parse(offer.deadlineAt);
+    if (!(deadline > Date.now())) return;
+
+    // Gathering on an unused peer does not attach a microphone or answer a SIP dialog.
+    let handler: Web.SessionDescriptionHandler;
+    try {
+      handler = new Web.SessionDescriptionHandler(
+        userAgent.getLogger("sip.SessionDescriptionHandler"),
+        Web.defaultMediaStreamFactory(),
+        {
+          peerConnectionConfiguration: {
+            ...Web.defaultPeerConnectionConfiguration(),
+            iceServers: iceServersRef.current,
+            iceCandidatePoolSize: 1
+          }
+        }
+      );
+    } catch {
+      // Unsupported pooling falls back to the normal SIP handler.
+      return;
+    }
+    const prepared = {
+      callId: offer.callId,
+      deskSessionId,
+      bindingGeneration: deskBinding,
+      deadline,
+      handler
+    };
+    preparedInbound.current = prepared;
+    const close = () => {
+      if (preparedInbound.current !== prepared) return;
+      preparedInbound.current = null;
+      handler.close();
+    };
+    const timer = window.setTimeout(close, deadline - Date.now());
+    return () => {
+      window.clearTimeout(timer);
+      close();
+    };
+  }, [user?.id, runtime.registered, deskSessionId, deskBinding, inboundCallId]);
   const [audioSetup, setAudioSetup] = useState<AudioSetupRuntime>(() => loadAudioSetup());
   const selectedOutputRef = useRef(audioSetup.selectedOutputId);
   selectedOutputRef.current = audioSetup.selectedOutputId;
@@ -486,6 +541,7 @@ export function useSoftphoneRegistration(
       clearRegistrationTimer();
       const currentRegisterer = registerer;
       const currentUserAgent = userAgent;
+      if (userAgentRef.current === currentUserAgent) userAgentRef.current = null;
       registerer = null;
       userAgent = null;
       await stopSoftphoneRegistration(currentRegisterer, currentUserAgent);
@@ -811,6 +867,33 @@ export function useSoftphoneRegistration(
             traceSip: sipDiagnosticsEnabled
           },
           uri,
+          ...(deskController
+            ? {
+                sessionDescriptionHandlerFactory: (session, options) => {
+                  const prepared = preparedInbound.current;
+                  const invitation = invitationRef.current;
+                  if (
+                    prepared &&
+                    prepared.deadline > Date.now() &&
+                    invitation &&
+                    session === invitation &&
+                    authorizedInvitationsRef.current.has(invitation) &&
+                    invitation.request.getHeader("X-Outbound-Dialer-Invite-Kind") === "inbound"
+                  ) {
+                    const input = serviceInviteIdentity(invitation.request, deskSessionRef.current);
+                    if (
+                      input?.callId === prepared.callId &&
+                      input.deskSessionId === prepared.deskSessionId &&
+                      input.bindingGeneration === prepared.bindingGeneration
+                    ) {
+                      preparedInbound.current = null;
+                      return prepared.handler;
+                    }
+                  }
+                  return Web.defaultSessionDescriptionHandlerFactory()(session, options);
+                }
+              }
+            : {}),
           sessionDescriptionHandlerFactoryOptions: {
             peerConnectionConfiguration: {
               iceServers: provisioning.iceServers
@@ -821,6 +904,7 @@ export function useSoftphoneRegistration(
             }
           }
         });
+        userAgentRef.current = userAgent;
         registerer = new Registerer(userAgent);
         registerer.stateChange.addListener((state) => {
           if (!isCurrent()) {
