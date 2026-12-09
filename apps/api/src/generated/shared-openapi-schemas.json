@@ -989,7 +989,18 @@
         "properties": {
           "todayCalls": { "type": "number" },
           "voicemailsDropped": { "type": "number" },
-          "suppressed": { "type": "number" }
+          "suppressed": { "type": "number" },
+          "inboundToday": {
+            "type": "object",
+            "properties": {
+              "answered": { "type": "number" },
+              "expiredOffers": { "type": "number" },
+              "talkSeconds": { "type": "number" },
+              "timeZone": { "type": "string" }
+            },
+            "required": ["answered", "expiredOffers", "talkSeconds", "timeZone"],
+            "additionalProperties": false
+          }
         },
         "required": ["todayCalls", "voicemailsDropped", "suppressed"],
         "additionalProperties": false
@@ -1049,6 +1060,7 @@
             "type": "object",
             "properties": {
               "id": { "type": "string" },
+              "direction": { "type": "string", "enum": ["inbound", "outbound"] },
               "manualDial": { "type": "boolean" },
               "state": { "anyOf": [{ "$ref": "CallState#" }, { "$ref": "InboundPhase#" }] },
               "outcome": { "$ref": "CallOutcome#" },

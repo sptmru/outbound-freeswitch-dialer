@@ -538,6 +538,12 @@ describe("App Agent Desk empty states", () => {
           id: "77777777-7777-4777-8777-777777777777",
           name: "Calling Agent",
           activeCall: true
+        },
+        {
+          ...analytics.agentPerformance[0]!,
+          id: "66666666-6666-4666-8666-666666666666",
+          name: "Paused Agent",
+          availabilityStatus: "paused"
         }
       ]
     });
@@ -556,6 +562,7 @@ describe("App Agent Desk empty states", () => {
     expect(screen.getByText("Online")).toBeInTheDocument();
     expect(screen.getByText("Offline")).toBeInTheDocument();
     expect(screen.getByText("On call")).toBeInTheDocument();
+    expect(within(screen.getByRole("row", { name: /Paused Agent/ })).getByText("Paused")).toBeInTheDocument();
     expect(screen.queryByText("Available")).not.toBeInTheDocument();
     expect(apiMocks.fetchAdminAnalytics).toHaveBeenCalledWith(
       expect.objectContaining({

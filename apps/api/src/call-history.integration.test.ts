@@ -9,7 +9,7 @@ import { databaseConfig, testDatabaseUrl } from "../../../tests/fixtures/inbound
 import { registerDashboardRoutes } from "./dashboard/routes.js";
 import { signAuthToken } from "./auth/tokens.js";
 import type { AppConfig } from "./config.js";
-import { getCallDetail, getCallHistoryPage } from "./dashboard/responders.js";
+import { buildAgentDeskResponse, getCallDetail, getCallHistoryPage } from "./dashboard/responders.js";
 import { getAdminAnalytics } from "./dashboard/analytics.js";
 import { setManualCallStatus } from "./dashboard/manual-call-status.js";
 import { __testing as events } from "./esl-events.js";
@@ -17,8 +17,12 @@ import { __testing as events } from "./esl-events.js";
 const options = { skip: !process.env.TEST_DATABASE_URL, timeout: 60000 };
 const base = new Date("2026-11-18T01:00:00Z");
 const at = (seconds: number) => new Date(+base + seconds * 1000);
-async function fixture() {
+async function fixture(today = false) {
   const f = await cleanupFixture(databaseConfig(testDatabaseUrl()));
+  const startsAt: Date = today
+    ? (await f.pool.query("select date_trunc('day', now()) as starts_at")).rows[0].starts_at
+    : base;
+  const at = (seconds: number) => new Date(+startsAt + seconds * 1000);
   const queueId = (await f.pool.query("select id from inbound_queues where campaign_id=$1", [f.campaignId]))
     .rows[0].id;
   const bUser = (
@@ -45,7 +49,7 @@ async function fixture() {
       `insert into calls(id,campaign_id,agent_id,destination_number,normalized_destination_number,
       direction,state,outcome,created_at,started_at,answered_at,ended_at,original_did,calling_number,called_number,
       inbound_queue_id,arrived_at,queue_deadline_at,queue_exited_at,pstn_answered_at,agent_connected_at,fallback_started_at,inbound_end_reason)
-      values($1,$2,$3,'+14155550100','+14155550100',$4,$5,$6,$7,$7,$8,$9,$10,'+14155550100','+12025550100',
+      values($1,$2,$3,coalesce($10,'+14155550100'),coalesce($10,'+14155550100'),$4,$5,$6,$7,$7,$8,$9,$10,'+14155550100','+12025550100',
       $11,$12,$13,$14,$15,$16,$17,$18)`,
       [
         id,
@@ -54,12 +58,12 @@ async function fixture() {
         inbound ? "inbound" : "outbound",
         live ? "agent_connected" : "completed",
         live ? null : outcome,
-        base,
+        startsAt,
         at(1),
         live ? null : at(90),
         inbound ? "+12025550100" : null,
         inbound ? queueId : null,
-        inbound ? base : null,
+        inbound ? startsAt : null,
         inbound ? at(30) : null,
         inbound ? at(10) : null,
         inbound ? at(1) : null,
@@ -117,7 +121,7 @@ async function fixture() {
         agent,
         attempt,
         agent === f.agentId ? f.input.deskSessionId : bDesk,
-        transferId ? at(20) : base,
+        transferId ? at(20) : startsAt,
         transferId ? at(50) : at(20),
         state,
         reason,
@@ -127,6 +131,47 @@ async function fixture() {
   }
   return { ...f, queueId, b, bUser, call, participant, offer };
 }
+
+test("Agent Desk reads caller identity and personal inbound totals from call history", options, async () => {
+  const f = await fixture(true);
+  try {
+    const connected = await f.call();
+    await f.participant(connected, f.agentId, 10, 30);
+    await f.participant(connected, f.b, 15, 25);
+    await f.participant(connected, f.agentId, 20, 50);
+    const live = await f.call(true, false, true);
+    await f.participant(live, f.agentId, 10, null);
+    await f.participant(await f.call(false), f.agentId, 10, 30);
+    await f.offer(await f.call(), "expired", "deadline_elapsed");
+    await f.offer(await f.call(), "ignored", "user_ignored");
+    await f.offer(await f.call(), "canceled", "winner_accepted");
+    await f.offer(await f.call(), "expired", "deadline_elapsed", 1, f.b);
+
+    const desk = await buildAgentDeskResponse(
+      f.pool,
+      { id: f.userId, email: "agent@example.test", name: "C06", role: "agent", isActive: true },
+      null
+    );
+    assert.equal(desk.campaign, null);
+    assert.equal(desk.activeCall?.id, live);
+    assert.equal(desk.activeCall?.direction, "inbound");
+    assert.equal(desk.activeCall?.phoneNumber, "+14155550100");
+    assert.equal(desk.metrics.inboundToday?.answered, 2);
+    assert.equal(desk.metrics.inboundToday?.expiredOffers, 1);
+    assert.equal(desk.metrics.inboundToday?.talkSeconds, 40);
+
+    const otherDesk = await buildAgentDeskResponse(
+      f.pool,
+      { id: f.bUser.id, email: f.bUser.email, name: f.bUser.name, role: "agent", isActive: true },
+      null
+    );
+    assert.equal(otherDesk.metrics.inboundToday?.answered, 1);
+    assert.equal(otherDesk.metrics.inboundToday?.expiredOffers, 1);
+    assert.equal(otherDesk.metrics.inboundToday?.talkSeconds, 10);
+  } finally {
+    await f.cleanup();
+  }
+});
 
 test(
   "H03.1 DB/API: offer actions stay separate from customer result and timeout/flow result",

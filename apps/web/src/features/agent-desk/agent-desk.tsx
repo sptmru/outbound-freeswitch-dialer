@@ -547,51 +547,26 @@ export function AgentDesk({
     />
   );
 
-  if (!campaign) {
+  if (desk.activeCall) {
+    const activeCall = desk.activeCall;
+    const inbound = activeCall.direction === "inbound";
+    const activeLead = inbound
+      ? undefined
+      : desk.leads.find((lead) => lead.status === "calling" || lead.phoneNumber === activeCall.phoneNumber);
     return (
-      <section className={desk.activeCall ? "agent-grid active-agent-grid" : "ready-desk-grid"}>
+      <section className={`agent-grid active-agent-grid${campaign ? "" : " active-agent-grid-no-campaign"}`}>
         {deskAlerts}
-        {!desk.activeCall && (
-          <NoCampaignPanel canSelect={Boolean(desk.coordination) && desk.availableCampaigns.length > 0} />
-        )}
-        {desk.activeCall && (
-          <ActiveCall
-            desk={desk}
-            controlPending={callControlPending}
-            error={endCallError}
-            onDropVoicemail={handleDropVoicemail}
-            onHangUp={hangUp}
-            onSendDtmf={handleSendDtmf}
-            onAvailabilityChangeFailed={handleAvailabilityChangeFailed}
-            onAvailabilityChangeStarted={handleAvailabilityChangeStarted}
-            onDeskChanged={onDeskChanged}
-            softphone={softphone}
-            transfer={transfer}
+        {campaign && (
+          <LeadQueue
+            canStartCalls={canStartCalls}
+            error={callNextError}
+            leads={desk.leads}
+            onCallLead={callLead}
+            onCallNext={callNext}
+            pending={callNextPending}
+            showRecommendedCall={false}
           />
         )}
-        {statusPanel}
-        <VoicemailJobs jobs={desk.voicemailJobs} />
-        <RecentAgentCalls calls={desk.recentCalls} />
-      </section>
-    );
-  }
-
-  if (desk.activeCall) {
-    const activeLead = desk.leads.find(
-      (lead) => lead.status === "calling" || lead.phoneNumber === desk.activeCall?.phoneNumber
-    );
-    return (
-      <section className="agent-grid active-agent-grid">
-        {deskAlerts}
-        <LeadQueue
-          canStartCalls={canStartCalls}
-          error={callNextError}
-          leads={desk.leads}
-          onCallLead={callLead}
-          onCallNext={callNext}
-          pending={callNextPending}
-          showRecommendedCall={false}
-        />
         <ActiveCall
           desk={desk}
           controlPending={callControlPending}
@@ -605,8 +580,24 @@ export function AgentDesk({
           softphone={softphone}
           transfer={transfer}
         />
-        <LeadContextPanel lead={activeLead} />
+        {(inbound || campaign) && (
+          <LeadContextPanel lead={activeLead} callerNumber={inbound ? activeCall.phoneNumber : undefined} />
+        )}
+        {!campaign && statusPanel}
         <VoicemailJobs jobs={desk.voicemailJobs} />
+        {!campaign && <RecentAgentCalls calls={desk.recentCalls} />}
+      </section>
+    );
+  }
+
+  if (!campaign) {
+    return (
+      <section className="ready-desk-grid">
+        {deskAlerts}
+        <NoCampaignPanel canSelect={Boolean(desk.coordination) && desk.availableCampaigns.length > 0} />
+        {statusPanel}
+        <VoicemailJobs jobs={desk.voicemailJobs} />
+        <RecentAgentCalls calls={desk.recentCalls} />
       </section>
     );
   }

@@ -1,9 +1,20 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
-import { Ban, Mic, PhoneCall, PhoneForwarded, PhoneOff, Users } from "lucide-react";
+import {
+  Ban,
+  Clock,
+  Mic,
+  PhoneCall,
+  PhoneForwarded,
+  PhoneIncoming,
+  PhoneMissed,
+  PhoneOff,
+  Users
+} from "lucide-react";
 
 import { updateAgentAvailability } from "../../api";
 import { Metric, StatusBadge } from "../../components/ui-primitives";
+import { formatDuration } from "../../lib/formatters";
 import { AudioSetupPanel } from "../audio/audio-setup-panel";
 import type { SoftphoneRuntime } from "../../softphone";
 import type { AgentDeskResponse } from "../../types";
@@ -118,6 +129,7 @@ export function AgentStatusPanel({
   const [campaignError, setCampaignError] = useState<string | null>(null);
   const [manualDialError, setManualDialError] = useState<string | null>(null);
   const phoneStatus = getPhoneStatusCopy(softphone);
+  const inboundToday = desk.metrics.inboundToday;
 
   async function changeCampaign(campaignId: string) {
     setCampaignPending(true);
@@ -248,6 +260,19 @@ export function AgentStatusPanel({
         <Metric label="Calls today" value={desk.metrics.todayCalls} icon={PhoneForwarded} />
         <Metric label="Blocked numbers" value={desk.metrics.suppressed} icon={Ban} />
       </div>
+      {inboundToday && (
+        <section className="desk-inbound-metrics" aria-labelledby="desk-inbound-today">
+          <div className="surface-heading">
+            <h3 id="desk-inbound-today">Inbound today</h3>
+            <p>{inboundToday.timeZone}</p>
+          </div>
+          <div className="status-metric-list">
+            <Metric label="Answered" value={inboundToday.answered} icon={PhoneIncoming} />
+            <Metric label="Expired offers" value={inboundToday.expiredOffers} icon={PhoneMissed} />
+            <Metric label="Talk time" value={formatDuration(inboundToday.talkSeconds)} icon={Clock} />
+          </div>
+        </section>
+      )}
     </article>
   );
 }

@@ -25,6 +25,7 @@ export function transferSource(direction: "inbound" | "outbound" = "inbound"): A
   desk.campaign!.autoAdvanceToNextLeadEnabled = true;
   desk.activeCall = {
     id: transferSnapshot().callId,
+    direction,
     state: "bridged",
     status: "bridged",
     manualDial: false,

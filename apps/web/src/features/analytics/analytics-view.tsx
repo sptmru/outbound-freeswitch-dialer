@@ -527,14 +527,27 @@ function AnalyticsAgentTable({ items }: { items: AdminAnalyticsResponse["agentPe
                       label={
                         !item.isActive
                           ? "Offline"
-                          : item.activeCall
-                            ? "On call"
-                            : item.registered
-                              ? "Online"
-                              : "Offline"
+                          : item.availabilityStatus === "paused"
+                            ? "Paused"
+                            : item.activeCall
+                              ? "On call"
+                              : item.registered
+                                ? "Online"
+                                : "Offline"
                       }
-                      tone={item.isActive && (item.activeCall || item.registered) ? "good" : "neutral"}
+                      tone={
+                        !item.isActive
+                          ? "neutral"
+                          : item.availabilityStatus === "paused"
+                            ? "warn"
+                            : item.activeCall || item.registered
+                              ? "good"
+                              : "neutral"
+                      }
                     />
+                    {item.isActive && item.availabilityStatus === "paused" && item.activeCall && (
+                      <small>On call</small>
+                    )}
                   </td>
                   <td>{item.attempts.toLocaleString()}</td>
                   <td>{item.answered.toLocaleString()}</td>

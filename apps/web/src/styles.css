@@ -755,6 +755,11 @@ input[type="checkbox"] {
   font-size: 22px;
 }
 
+.desk-inbound-metrics {
+  display: grid;
+  gap: 8px;
+}
+
 .empty-call-panel {
   background: #f8fafc;
   border: 1px solid #e7ecf2;
@@ -2197,6 +2202,16 @@ input[type="checkbox"] {
 .active-agent-grid {
   gap: 16px;
   grid-template-columns: minmax(286px, 338px) minmax(420px, 1fr) minmax(260px, 292px);
+}
+
+@media (min-width: 821px) {
+  .active-agent-grid.active-agent-grid-no-campaign {
+    grid-template-columns: minmax(0, 1fr) minmax(260px, 292px);
+  }
+
+  .active-agent-grid-no-campaign .lead-context-panel {
+    grid-column: auto;
+  }
 }
 
 .active-agent-grid > .panel {

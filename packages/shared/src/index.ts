@@ -160,6 +160,12 @@ export interface AgentDeskResponse {
     todayCalls: number;
     voicemailsDropped: number;
     suppressed: number;
+    inboundToday?: {
+      answered: number;
+      expiredOffers: number;
+      talkSeconds: number;
+      timeZone: string;
+    };
   };
   voicemailJobs: Array<{
     callId: string;
@@ -185,6 +191,7 @@ export interface AgentDeskResponse {
   }>;
   activeCall: {
     id: string;
+    direction?: "inbound" | "outbound";
     manualDial?: boolean;
     state: CallState | InboundPhase;
     outcome?: CallOutcome;

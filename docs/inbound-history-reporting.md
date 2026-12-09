@@ -52,6 +52,17 @@ connection and departure evidence and are clipped to call end. Live/unclosed
 intervals are excluded. Do not sum per-agent call counts into product call totals.
 These are database facts, not a claim about audible speech or human contact.
 
+`GET /agent/desk` returns the signed-in agent's `metrics.inboundToday`. The reporting
+day follows the database time zone, as for the existing Desk daily count. `answered`
+counts distinct inbound calls with an agent connection that day, including calls
+received by transfer. `expiredOffers` counts inbound offers closed as expired that
+day. `talkSeconds` sums completed agent intervals clipped to the reporting day
+and to call end, with overlaps within each call counted once. These numbers include
+all campaigns and queues the agent handled.
+
+**Analytics → Agent performance** displays **Paused** from the current availability
+status. If the agent pauses during a call, the table also shows **On call**.
+
 CSV retains its original leading columns, appends call identity/context and JSON
 participant/offer/transfer/flow-step projections with a truncation flag, and preserves
 the bounded keyset export and spreadsheet escaping. It streams one call at a time

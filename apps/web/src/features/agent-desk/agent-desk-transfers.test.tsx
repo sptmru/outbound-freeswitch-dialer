@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { AgentDesk } from "./agent-desk";
 import * as api from "../../api";
@@ -65,6 +65,22 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+it("shows the inbound caller in Lead context without a selected campaign", () => {
+  const desk = transferSource();
+  const callerNumber = desk.activeCall!.phoneNumber;
+  desk.campaign = null;
+  desk.metrics.inboundToday = { answered: 3, expiredOffers: 1, talkSeconds: 65, timeZone: "UTC" };
+  mount(desk);
+  const context = screen.getByRole("heading", { name: "Lead context" }).closest("article")!;
+  expect(within(context).getByText("Caller number")).toBeInTheDocument();
+  expect(within(context).getByText(callerNumber)).toBeInTheDocument();
+  expect(within(context).queryByText("Select a lead")).not.toBeInTheDocument();
+  const stats = within(screen.getByRole("region", { name: "Inbound today" }));
+  for (const text of ["Answered", "3", "Expired offers", "1", "Talk time", "01:05"]) {
+    expect(stats.getByText(text)).toBeInTheDocument();
+  }
+});
+
 for (const direction of ["inbound", "outbound"] as const) {
   it(`G03.1 ${direction} recipient hint, single create/cancel, source controls retained`, async () => {
     const desk = transferSource(direction);

@@ -7,19 +7,22 @@
 3. Wait for the phone status to show connected and your availability to show **Ready**.
 4. Select the correct active campaign and review the offered lead.
 
-Use **Pause** whenever you should not start another call, including during an active call. Pausing does not affect the current call, but prevents an automatically advanced call from starting after it ends. Select **Resume calling** whenever you are ready again, including during the current call. Voicemail playback remains tracked in the background.
+Use **Pause** to stop receiving new inbound offers and starting outbound calls, including during an active call. The current call can continue. Select **Resume calling** whenever you are ready again. Administrators can see **Paused** in **Analytics → Agent performance**.
 
 The page refreshes state from the server through live update signals and periodic fallback checks. If the display appears stale, do not repeat a call-control action; record the visible state and ask an administrator to verify the call.
 
 ## Call Workflow
 
 - Use **Zoho CRM** beside a lead in **Next leads**, **Lead queue**, or **Lead context** during a call to open their CRM profile in a new tab. The link appears only when the lead has a `lead_id` from CSV import or manual entry. Sign in to Zoho with an account that has access to the profile.
+- After accepting an inbound call, find **Caller number** in **Lead context**, including when you have no campaign selected. If the caller ID is unavailable, the panel shows **Unknown caller**.
 - Use **Call** for the offered lead, or **Manual dial** only when the campaign permits it. Every destination is normalized and checked against suppression by the backend.
 - The browser plays an immediate local ringing cue while call audio connects. It yields to carrier-provided ringback or announcements as soon as remote audio starts. When the carrier supplies no audible early media, FreeSWITCH continues with its own ringback fallback after a short delay. The operator remains responsible for deciding whether a human or mailbox answered after answer audio begins.
 - Use the keypad for DTMF only when it is enabled.
 - Use **Hang up** for the active interactive call. Outcomes are determined by backend lifecycle events; do not infer success from the timer or audio alone.
 - If you reload during an active call, the Desk can still show the same call while browser audio is unavailable. Use **Hang up** in the controlling tab to end it.
 - A failed/retryable contact is not immediately callable again. The server enforces the configured attempt limit and delay.
+
+**Inbound today** shows your answered calls, expired offers, and talk time for the reporting time zone shown on the Desk. Talk time comes from completed conversations. An offer closed when a colleague accepts the call does not count as an expired offer.
 
 ## Drop Voicemail
 

@@ -216,6 +216,7 @@ async function getActiveCall(
     direction: "inbound" | "outbound";
     state: CallState | InboundPhase;
     destination_number: string;
+    calling_number: string | null;
     contact_name: string | null;
     started_at: Date | null;
     voicemail_signal_status: string | null;
@@ -233,6 +234,7 @@ async function getActiveCall(
         calls.direction,
         calls.state,
         calls.destination_number,
+        calls.calling_number,
         contacts.display_name as contact_name,
         calls.started_at,
         calls.voicemail_signal_status,
@@ -290,13 +292,20 @@ async function getActiveCall(
   }
 
   const durationSeconds = calculateActiveCallDuration(row.started_at);
+  const callerNumber = row.calling_number?.trim();
 
   return {
     id: row.id,
+    direction: row.direction,
     manualDial: row.manual_dial,
     state: row.state,
     leadName: row.contact_name ?? (row.direction === "inbound" ? "Incoming call" : "Manual dial"),
-    phoneNumber: row.destination_number,
+    phoneNumber:
+      row.direction === "inbound"
+        ? callerNumber && !/^(unknown|anonymous|private|restricted)$/i.test(callerNumber)
+          ? callerNumber
+          : "Unknown caller"
+        : row.destination_number,
     durationSeconds,
     status: mapCallStatus(row.state),
     voicemailSignal: mapVoicemailSignal(row.voicemail_signal_status),
@@ -377,12 +386,45 @@ async function getAgentMetrics(pool: pg.Pool, userId: string): Promise<AgentDesk
     today_calls: string;
     voicemails_dropped: string;
     suppressed: string;
+    inbound_answered: string;
+    inbound_expired_offers: string;
+    inbound_talk_seconds: string;
+    time_zone: string;
   }>(
     `
+      with reporting_day as (
+        select date_trunc('day', now()) as starts_at
+      ), agent_participation as (
+        select c.id, p.connected_at,
+          greatest(p.connected_at, d.starts_at) as talk_start,
+          least(p.left_at, c.ended_at, d.starts_at + interval '1 day') as talk_end,
+          p.left_at is not null and c.ended_at is not null as finished
+        from agents a
+        join call_participants p on p.agent_id = a.id
+        join calls c on c.id = p.call_id
+        cross join reporting_day d
+        where a.user_id = $1 and c.direction = 'inbound' and p.role = 'agent'
+          and p.connected_at is not null and p.connected_at < d.starts_at + interval '1 day'
+          and (p.connected_at >= d.starts_at or p.left_at > d.starts_at)
+      ), talk_intervals as (
+        select unnest(range_agg(tstzrange(talk_start, talk_end, '[)'))) as span
+        from agent_participation
+        where finished and talk_start < talk_end
+        group by id
+      )
       select
         count(calls.id) filter (where calls.created_at >= date_trunc('day', now())) as today_calls,
         count(calls.id) filter (where calls.outcome = 'voicemail_dropped') as voicemails_dropped,
-        (select count(*) from suppression_entries) as suppressed
+        (select count(*) from suppression_entries) as suppressed,
+        (select count(distinct id) from agent_participation
+          where connected_at >= (select starts_at from reporting_day)) as inbound_answered,
+        (select count(*) from call_offers o join agents a on a.id = o.agent_id cross join reporting_day d
+          where a.user_id = $1 and o.kind = 'inbound' and o.state = 'expired'
+            and o.closed_at >= d.starts_at and o.closed_at < d.starts_at + interval '1 day'
+        ) as inbound_expired_offers,
+        (select floor(sum(extract(epoch from upper(span) - lower(span)))) from talk_intervals)
+          as inbound_talk_seconds,
+        current_setting('TimeZone') as time_zone
       from agents
       left join calls on calls.agent_id = agents.id and calls.direction='outbound'
       where agents.user_id = $1
@@ -394,7 +436,13 @@ async function getAgentMetrics(pool: pg.Pool, userId: string): Promise<AgentDesk
   return {
     todayCalls: Number(row?.today_calls ?? 0),
     voicemailsDropped: Number(row?.voicemails_dropped ?? 0),
-    suppressed: Number(row?.suppressed ?? 0)
+    suppressed: Number(row?.suppressed ?? 0),
+    inboundToday: {
+      answered: Number(row?.inbound_answered ?? 0),
+      expiredOffers: Number(row?.inbound_expired_offers ?? 0),
+      talkSeconds: Number(row?.inbound_talk_seconds ?? 0),
+      timeZone: row?.time_zone ?? "UTC"
+    }
   };
 }
 

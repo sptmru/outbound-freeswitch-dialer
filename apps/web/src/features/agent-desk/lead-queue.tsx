@@ -153,7 +153,23 @@ function getInitials(name: string): string {
   );
 }
 
-export function LeadContextPanel({ lead }: { lead?: LeadSummary }) {
+export function LeadContextPanel({ lead, callerNumber }: { lead?: LeadSummary; callerNumber?: string }) {
+  if (callerNumber !== undefined) {
+    return (
+      <article className="panel lead-context-panel">
+        <div className="surface-heading">
+          <h2>Lead context</h2>
+        </div>
+        <div className="lead-facts">
+          <div>
+            <span>Caller number</span>
+            <strong>{callerNumber}</strong>
+          </div>
+        </div>
+      </article>
+    );
+  }
+
   const company = getDisplayCompany(lead?.company);
   const visibleFields =
     lead?.fields
