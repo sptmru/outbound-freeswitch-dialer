@@ -12,6 +12,7 @@ import type {
   CallPcapStatus,
   CallRecordingStatus,
   CallState,
+  InboundPhase,
   LeadSummary,
   PublicUser
 } from "@outbound-dialer/shared";
@@ -213,7 +214,7 @@ async function getActiveCall(
     id: string;
     manual_dial: boolean;
     direction: "inbound" | "outbound";
-    state: CallState;
+    state: CallState | InboundPhase;
     destination_number: string;
     contact_name: string | null;
     started_at: Date | null;
@@ -322,7 +323,7 @@ export function calculateActiveCallDuration(startedAt: Date | null, now = Date.n
 }
 
 export function getActiveCallActions(
-  state: CallState,
+  state: CallState | InboundPhase,
   customerLegUuid: string | null
 ): NonNullable<AgentDeskResponse["activeCall"]>["actions"] {
   const availability = getCustomerMediaActionAvailability(state, customerLegUuid);
@@ -333,7 +334,7 @@ export function getActiveCallActions(
 }
 
 function getCustomerMediaActionAvailability(
-  state: CallState,
+  state: CallState | InboundPhase,
   customerLegUuid: string | null
 ): CallActionAvailability {
   if (!customerLegUuid) {
@@ -1377,9 +1378,12 @@ async function getSuppression(pool: pg.Pool): Promise<AdminOverviewResponse["sup
   }));
 }
 
-export function mapCallStatus(state: CallState): NonNullable<AgentDeskResponse["activeCall"]>["status"] {
+export function mapCallStatus(
+  state: CallState | InboundPhase
+): NonNullable<AgentDeskResponse["activeCall"]>["status"] {
   if (
     state === "created" ||
+    state === "connecting" ||
     state === "agent_ringing" ||
     state === "agent_answered" ||
     state === "customer_dialing"

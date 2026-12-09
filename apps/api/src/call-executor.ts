@@ -319,7 +319,7 @@ export class CallExecutor {
       locked = (
         await client.query("select pg_try_advisory_lock($1,$2) as ok", [EXECUTION_LOCK_NAMESPACE, key])
       ).rows[0].ok;
-      if (!locked) return { status: "deferred", reason: "call_execution_busy" };
+      if (!locked) return recordExecutorPressure("call_execution_busy");
       let op = (await client.query("select * from call_operations where id=$1", [operationId]))
         .rows[0] as DurableCommand;
       if (["succeeded", "failed", "canceled"].includes(op.state))

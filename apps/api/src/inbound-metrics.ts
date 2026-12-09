@@ -95,6 +95,27 @@ export function recordServiceInviteAuthorization(
   serviceInvites.inc({ outcome });
 }
 
+const inboundConnectionPhase = new Histogram({
+  name: "outbound_dialer_inbound_connection_phase_seconds",
+  help: "Elapsed time in inbound bridge readiness, its ESL probes, and bridge executor attempts.",
+  labelNames: ["phase"] as const,
+  buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 12],
+  registers
+});
+
+export async function measureInboundConnectionPhase<T>(
+  phase:
+    "media_gate" | "refresh_media_stats" | "read_media_counter" | "originate_executor" | "bridge_executor",
+  operation: () => Promise<T>
+) {
+  const stop = inboundConnectionPhase.startTimer({ phase });
+  try {
+    return await operation();
+  } finally {
+    stop();
+  }
+}
+
 const executorSources = new Set<() => { running: number; connections: number; waiters: number }>();
 export function registerExecutorMetrics(
   source: () => { running: number; connections: number; waiters: number }
@@ -107,14 +128,15 @@ export function registerExecutorMetrics(
 
 const executorDeferrals = new Counter({
   name: "outbound_dialer_executor_pressure_total",
-  help: "Executor work deferred because no local seat, pool connection or replica seat was available.",
+  help: "Executor work deferred while waiting for a seat, database connection, or execution lock.",
   labelNames: ["reason"] as const,
   registers
 });
 const executorPressureReasons = [
   "executor_saturated",
   "execution_acquisition_timeout",
-  "executor_replica_occupied"
+  "executor_replica_occupied",
+  "call_execution_busy"
 ] as const;
 for (const reason of executorPressureReasons) executorDeferrals.inc({ reason }, 0);
 

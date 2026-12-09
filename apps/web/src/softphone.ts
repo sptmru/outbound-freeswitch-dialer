@@ -6,7 +6,6 @@ import {
 } from "./desk-session";
 import { watchRecoveredDialog } from "./sip-dialog-recovery";
 import { serviceInviteIdentity, serviceInviteMatches } from "./service-invites";
-import { preferRelayInInboundAnswer } from "./inbound-ice";
 import type { DeskSessionSnapshot } from "./types";
 import { useEffect, useRef, useState } from "react";
 import { Invitation, Registerer, RegistererState, SessionState, UserAgent, Web } from "sip.js";
@@ -1119,17 +1118,10 @@ function getPeerConnection(invitation: Invitation): RTCPeerConnection | null {
 
 function finishInboundGatheringAfterRelay(handler: Web.SessionDescriptionHandler, isCurrent: () => boolean) {
   const pc = handler.peerConnection;
-  const getDescription = handler.getDescription.bind(handler);
-  handler.getDescription = async (...args) => {
-    handler.getDescription = getDescription;
-    const description = await getDescription(...args);
-    return { ...description, body: preferRelayInInboundAnswer(description.body) };
-  };
   let grace: number | undefined;
   const candidate = (event: RTCPeerConnectionIceEvent) => {
-    // FreeSWITCH uses the candidates in this SDP answer. Keep the existing
-    // budget when there is no relay. Give the browser a short window to
-    // surface other relay allocations, then release the SDP answer.
+    // The SIP answer includes the browser's direct and relay candidates.
+    // Allow a short window for additional candidates once a relay is ready.
     if (grace === undefined && event.candidate?.type === "relay" && event.candidate.protocol === "udp") {
       grace = window.setTimeout(() => {
         if (isCurrent() && pc?.iceGatheringState === "gathering") handler.iceGatheringComplete();

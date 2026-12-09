@@ -2,8 +2,35 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { inboundConnectionPolicy, inboundRetryDelay } from "./inbound-acceptance.js";
-import { inboundConnectionCommand } from "./inbound-connection.js";
+import { inboundConnectionCommand, retryBusyInboundOperation } from "./inbound-connection.js";
 import type { DurableCommand } from "./call-executor.js";
+
+test("the live inbound wake retries execution-lock contention within a fixed budget", async () => {
+  let attempts = 0;
+  const waits: number[] = [];
+  const run = async () => {
+    attempts++;
+    return { status: "deferred", reason: "call_execution_busy" } as const;
+  };
+  await retryBusyInboundOperation(run, true, async (milliseconds) => {
+    waits.push(milliseconds);
+  });
+  assert.equal(attempts, 4);
+  assert.deepEqual(waits, [50, 50, 50]);
+
+  attempts = 0;
+  await retryBusyInboundOperation(run, false);
+  assert.equal(attempts, 1);
+  const uncertain = { status: "uncertain", operation: {} as DurableCommand } as const;
+  const result = await retryBusyInboundOperation(
+    async () => uncertain,
+    true,
+    async () => {
+      assert.fail("Uncertain sends must be reconciled");
+    }
+  );
+  assert.equal(result, uncertain);
+});
 test("E02.4 U: fake-time retry/backoff has three attempts and original-deadline inclusive bound", () => {
   assert.equal(inboundRetryDelay(1, 1000, 13500), 500);
   assert.equal(inboundRetryDelay(1, 1000, 13499), null);

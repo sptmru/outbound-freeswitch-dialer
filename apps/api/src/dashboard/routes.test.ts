@@ -23,7 +23,12 @@ import {
 import { CsvImportError, importContactsFromCsv, importSuppressionFromCsv, parseCsv } from "./csv.js";
 import { validateDialableNumber } from "./manual-dial.js";
 import { normalizePhoneNumber } from "./phone.js";
-import { calculateActiveCallDuration, getCallHistoryPage, getLeadQueue } from "./responders.js";
+import {
+  calculateActiveCallDuration,
+  getCallHistoryPage,
+  getLeadQueue,
+  mapCallStatus
+} from "./responders.js";
 import { __testing, registerDashboardRoutes } from "./routes.js";
 
 const selectedCampaignId = "11111111-1111-4111-8111-111111111111";
@@ -177,6 +182,11 @@ describe("dashboard route helpers", () => {
 
     assert.equal(calculateActiveCallDuration(startedAt, new Date("2026-07-21T08:00:12.900Z").getTime()), 12);
     assert.equal(calculateActiveCallDuration(null), 0);
+  });
+
+  it("reports an inbound call as bridged only after agent connection", () => {
+    assert.equal(mapCallStatus("connecting"), "dialing");
+    assert.equal(mapCallStatus("agent_connected"), "bridged");
   });
 
   it("captures safe server and browser evidence for an Agent Desk call-end request", () => {

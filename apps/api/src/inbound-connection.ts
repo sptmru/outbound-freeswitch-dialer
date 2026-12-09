@@ -10,6 +10,7 @@ import { createCommandDriver, type BackgroundJobEvidence } from "./call-command-
 import { reconcileCoordinatedCallCleanup } from "./call-cleanup.js";
 import { inboundRetryDelay } from "./inbound-acceptance.js";
 import { ingressUuid } from "./ingress-journal.js";
+import { measureInboundConnectionPhase } from "./inbound-metrics.js";
 import { sendFreeSwitchApiCommand } from "./esl.js";
 import { serviceInviteCommand } from "./service-invite-command.js";
 import { finishAgentCall } from "./agent-availability.js";
@@ -364,8 +365,14 @@ export function inboundConnectionExecutor(
       if (!state || state.state !== "pending" || state.ended_at || state.leg_ended || state.expired)
         return true;
       try {
-        await command(`uuid_set_media_stats ${uuid}`);
-        const received = Number(await command(`uuid_getvar ${uuid} rtp_audio_in_media_packet_count`));
+        await measureInboundConnectionPhase("refresh_media_stats", () =>
+          command(`uuid_set_media_stats ${uuid}`)
+        );
+        const received = Number(
+          await measureInboundConnectionPhase("read_media_counter", () =>
+            command(`uuid_getvar ${uuid} rtp_audio_in_media_packet_count`)
+          )
+        );
         // On this DTLS-SRTP leg the switch drops audio during negotiation.
         // A decoded inbound media packet proves the parked leg can carry audio.
         if (received > 0) return true;
@@ -419,8 +426,16 @@ export function inboundConnectionExecutor(
       ).rows[0];
       if (!x || x.settled_at) return;
       for (const id of [x.operation_id, x.bridge_operation_id, x.guard_operation_id]) {
-        if (id === x.bridge_operation_id && !(await bridgeCanRun(root, id))) break;
-        const result = await executor.run(id, "normal", driver);
+        const bridge = id === x.bridge_operation_id;
+        if (bridge && !(await measureInboundConnectionPhase("media_gate", () => bridgeCanRun(root, id))))
+          break;
+        const run = () => executor.run(id, "normal", driver);
+        const start = () => retryBusyInboundOperation(run, pollMedia);
+        const result = bridge
+          ? await measureInboundConnectionPhase("bridge_executor", start)
+          : id === x.operation_id
+            ? await measureInboundConnectionPhase("originate_executor", start)
+            : await run();
         if (result.status !== "terminal" || result.operation.state !== "succeeded") break;
       }
       const existingCleanup = (
@@ -455,4 +470,20 @@ export function inboundConnectionExecutor(
       for (const row of rows) await this.wakeExecutor(row.operation_id);
     }
   };
+}
+
+export async function retryBusyInboundOperation(
+  run: () => ReturnType<CallExecutor["run"]>,
+  retry: boolean,
+  wait: (milliseconds: number) => Promise<void> = delay
+) {
+  let result = await run();
+  // The execution lock was unavailable before a command could be claimed.
+  // Give the live wake a short head start over the periodic recovery scan.
+  for (let attempt = 1; retry && attempt < 4; attempt++) {
+    if (result.status !== "deferred" || result.reason !== "call_execution_busy") break;
+    await wait(50);
+    result = await run();
+  }
+  return result;
 }

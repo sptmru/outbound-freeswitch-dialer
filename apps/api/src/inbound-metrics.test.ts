@@ -4,7 +4,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { persistenceDiagnostic } from "./esl-listener-state.js";
-import { publishInboundMetrics, recordAdmissionConflict } from "./inbound-metrics.js";
+import {
+  measureInboundConnectionPhase,
+  publishInboundMetrics,
+  recordAdmissionConflict
+} from "./inbound-metrics.js";
 import { startIngressAgent } from "./ingress-agent.js";
 import { reconcileIngress } from "./inbound-ingress.js";
 import type pg from "pg";
@@ -21,6 +25,12 @@ test("H05.1: allowlisted labels and structured ESL diagnostics exclude caller da
   assert.match(initialScrape, /^outbound_dialer_capacity_rejections_total\{limit="queue"\} 0$/m);
   recordAdmissionConflict({ code: "55P03", reason: secret });
   recordAdmissionConflict({ reason: phone });
+  await assert.rejects(
+    measureInboundConnectionPhase("refresh_media_stats", async () => {
+      throw new Error(secret);
+    }),
+    { message: secret }
+  );
   recordFreeSwitchEventProcessed("CUSTOM");
   recordFreeSwitchEventProcessed(secret);
   publishInboundMetrics([
@@ -64,6 +74,7 @@ test("H05.1: allowlisted labels and structured ESL diagnostics exclude caller da
     assert.ok(!scrape.includes(sensitive));
   assert.match(scrape, /admission_conflicts_total\{reason="lock_timeout"\} 1/);
   assert.match(scrape, /admission_conflicts_total\{reason="other"\} 1/);
+  assert.match(scrape, /inbound_connection_phase_seconds_count\{phase="refresh_media_stats"\} 1/);
   assert.match(scrape, /esl_events_processed_total\{event_name="UNKNOWN"\} 1/);
   assert.match(scrape, /call_offers\{kind="inbound",outcome="expired"\} 2/);
   publishInboundMetrics([]);

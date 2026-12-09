@@ -338,6 +338,8 @@ export function App() {
     phoneSession.endpointVerified &&
     !!desk?.coordination &&
     BigInt(phoneSession.revision) > BigInt(desk.coordination.revision);
+  const inboundAudioStarted =
+    desk?.activeCall?.state === "connecting" && softphoneRuntime.audioPlaybackState === "playing";
 
   useEffect(() => {
     if (!user || (!desk?.activeCall && !pendingOfferId && !projectionBehindPhone)) {
@@ -345,8 +347,10 @@ export function App() {
     }
 
     let stopped = false;
+    let refreshing = false;
     const refreshDesk = async () => {
-      if (deskActionPendingRef.current) return;
+      if (refreshing || deskActionPendingRef.current) return;
+      refreshing = true;
       const requestId = ++deskBackgroundRequestRef.current;
       const deskVersion = deskRequestRef.current;
       try {
@@ -374,13 +378,18 @@ export function App() {
           return;
         }
         setError(getErrorMessage(refreshError, "Could not refresh call status"));
+      } finally {
+        refreshing = false;
       }
     };
 
-    if (projectionBehindPhone) void refreshDesk();
-    const interval = window.setInterval(() => {
-      void refreshDesk();
-    }, 2000);
+    if (projectionBehindPhone || inboundAudioStarted) void refreshDesk();
+    const interval = window.setInterval(
+      () => {
+        void refreshDesk();
+      },
+      inboundAudioStarted ? 350 : 2000
+    );
 
     return () => {
       stopped = true;
@@ -392,6 +401,7 @@ export function App() {
     desk?.campaign?.id,
     selectedCampaignId,
     user,
+    inboundAudioStarted,
     projectionBehindPhone,
     pendingOfferId
   ]);

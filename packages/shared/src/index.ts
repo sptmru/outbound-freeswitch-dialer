@@ -2,6 +2,7 @@ export * from "./call-coordination.js";
 import type {
   DeskCoordination,
   DeskMutationRequest,
+  InboundPhase,
   ManualStartIntent,
   OutboundStartIntent
 } from "./call-coordination.js";
@@ -185,7 +186,7 @@ export interface AgentDeskResponse {
   activeCall: {
     id: string;
     manualDial?: boolean;
-    state: CallState;
+    state: CallState | InboundPhase;
     outcome?: CallOutcome;
     leadName: string;
     phoneNumber: string;

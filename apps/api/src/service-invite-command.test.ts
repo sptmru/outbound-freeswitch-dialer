@@ -22,12 +22,20 @@ test("E04.3 U: inbound, native outbound and transfer share exact pinned endpoint
     const command = serviceInviteCommand({ ...op, command_kind });
     assert.ok(command.endsWith(`${endpoint} &park()`));
     assert.ok(command.includes("media_webrtc=true"));
+    assert.doesNotMatch(command, /ice_lite=/);
     assert.match(command, /originate_timeout=10,/);
     assert.ok(command.includes(`sip_h_X-Outbound-Dialer-Leg-ID=${op.target_uuid}`));
     assert.ok(command.includes(`sip_h_X-Outbound-Dialer-Operation-ID=${op.id}`));
     assert.ok(command.includes("Binding-Generation=9007199254740993"));
     assert.ok(!command.includes("user/"));
   }
+  const inbound = { ...op, request: { ...op.request, inboundConnection: true } };
+  assert.match(serviceInviteCommand(inbound), /media_webrtc=true,ice_lite=true,/);
+  const sipEndpoint = endpoint.replace("transport=ws", "transport=udp");
+  assert.doesNotMatch(
+    serviceInviteCommand({ ...inbound, request: { ...inbound.request, endpoint: sipEndpoint } }),
+    /ice_lite=/
+  );
   for (const change of [
     { endpoint: `user/${username}@fixture.invalid` },
     { endpoint: `${endpoint}|sofia/external/attacker` },

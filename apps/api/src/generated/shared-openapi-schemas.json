@@ -1034,7 +1034,7 @@
             "properties": {
               "id": { "type": "string" },
               "manualDial": { "type": "boolean" },
-              "state": { "$ref": "CallState#" },
+              "state": { "anyOf": [{ "$ref": "CallState#" }, { "$ref": "InboundPhase#" }] },
               "outcome": { "$ref": "CallOutcome#" },
               "leadName": { "type": "string" },
               "phoneNumber": { "type": "string" },

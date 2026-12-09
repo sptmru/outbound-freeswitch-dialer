@@ -23,6 +23,8 @@ export function serviceInviteCommand(op: DurableCommand, channelVariables: reado
   assert.equal(verifiedDeskContact(endpoint, String(r.sipUsername)), endpoint);
   assert.ok(channelVariables.every((v) => /^[a-z_]+=[a-z0-9_:.-]+$/.test(v)));
   const extra = channelVariables.length ? `,${channelVariables.join(",")}` : "";
+  const webRtc = /transport=wss?/i.test(endpoint);
+  const ice = r.inboundConnection === true && webRtc ? ",ice_lite=true" : "";
   const inbound = r.inboundConnection === true ? ",sip_h_X-Outbound-Dialer-Invite-Kind=inbound" : "";
-  return `originate {origination_uuid=${op.target_uuid},originate_timeout=${serviceInviteTiming.originateTimeoutSeconds},ignore_early_media=true,media_webrtc=${/transport=wss?/i.test(endpoint)},hangup_after_bridge=true,outbound_dialer_call_id=${op.call_id},sip_h_X-Outbound-Dialer-Call-ID=${op.call_id},sip_h_X-Outbound-Dialer-Operation-ID=${op.id},sip_h_X-Outbound-Dialer-Desk-Session-ID=${intent.deskSessionId},sip_h_X-Outbound-Dialer-Binding-Generation=${intent.bindingGeneration},sip_h_X-Outbound-Dialer-Leg-ID=${op.target_uuid}${inbound}${extra}}${endpoint} &park()`;
+  return `originate {origination_uuid=${op.target_uuid},originate_timeout=${serviceInviteTiming.originateTimeoutSeconds},ignore_early_media=true,media_webrtc=${webRtc}${ice},hangup_after_bridge=true,outbound_dialer_call_id=${op.call_id},sip_h_X-Outbound-Dialer-Call-ID=${op.call_id},sip_h_X-Outbound-Dialer-Operation-ID=${op.id},sip_h_X-Outbound-Dialer-Desk-Session-ID=${intent.deskSessionId},sip_h_X-Outbound-Dialer-Binding-Generation=${intent.bindingGeneration},sip_h_X-Outbound-Dialer-Leg-ID=${op.target_uuid}${inbound}${extra}}${endpoint} &park()`;
 }

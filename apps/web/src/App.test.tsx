@@ -300,6 +300,41 @@ describe("App Agent Desk empty states", () => {
     expect(apiMocks.fetchAgentDesk).toHaveBeenCalledTimes(2);
   });
 
+  it("refreshes a connecting inbound call when browser audio starts", async () => {
+    const connecting = coordinatedDesk();
+    connecting.activeCall = activeCallRow({ state: "connecting", status: "dialing" });
+    connecting.coordination!.offer = null;
+    connecting.coordination!.slot = {
+      state: "connecting",
+      callId: connecting.activeCall!.id,
+      reservationId: "77777777-7777-4777-8777-777777777777",
+      generation: "1"
+    };
+    const connected = {
+      ...connecting,
+      activeCall: activeCallRow({ state: "agent_connected", status: "bridged" }),
+      coordination: {
+        ...connecting.coordination!,
+        slot: { ...connecting.coordination!.slot, state: "active" as const }
+      }
+    };
+    apiMocks.fetchMe.mockResolvedValue({ user: connecting.user });
+    apiMocks.fetchAgentDesk.mockResolvedValueOnce(connecting).mockResolvedValue(connected);
+    apiMocks.useSoftphoneRegistration.mockReturnValue(readyPhone(connecting));
+    const view = render(<App />);
+    await screen.findByText("Connecting…");
+    expect(apiMocks.fetchAgentDesk).toHaveBeenCalledTimes(1);
+
+    apiMocks.useSoftphoneRegistration.mockReturnValue({
+      ...readyPhone(connected),
+      audioPlaybackState: "playing"
+    });
+    view.rerender(<App />);
+    await screen.findByText("Browser audio playing · customer connected");
+    expect(apiMocks.fetchAgentDesk).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("Connecting…")).toBeNull();
+  });
+
   it("restores the shared page and selected campaign from the URL", async () => {
     const admin = userRow({ role: "admin" });
     const campaignId = "77777777-7777-4777-8777-777777777777";

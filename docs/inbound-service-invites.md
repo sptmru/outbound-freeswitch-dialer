@@ -86,6 +86,16 @@ gathering with the provisioned ICE servers. The remaining endpoint time allows
 SDP generation and SIP signaling. The existing inbound queue deadline still
 limits acceptance and retries.
 
+For an initial inbound service INVITE, the browser can finish gathering shortly
+after a UDP relay candidate appears. The SDP answer preserves the browser's
+direct and TURN relay candidates. FreeSWITCH offers ICE Lite on this WebRTC leg
+so the browser nominates a reachable ICE pair. It can select a direct path or
+use a relay when direct media is blocked.
+
+The Agent Desk refreshes the call snapshot promptly if browser audio starts
+while the inbound call is still shown as connecting. The server's confirmed
+bridge determines the connected status.
+
 ## Verification and boundaries
 
 ```bash

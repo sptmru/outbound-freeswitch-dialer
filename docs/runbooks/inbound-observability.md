@@ -37,6 +37,13 @@ required to reconcile a call.
   service INVITE refusal can indicate stale Desk, actor, slot or leg
   correlation, or a conflicting dialog. Use the authenticated Desk and live
   FreeSWITCH leg/bridge evidence to establish whether media connected.
+- `outbound_dialer_inbound_connection_phase_seconds` separates the server's
+  `media_gate` wait from each `refresh_media_stats` and `read_media_counter`
+  ESL probe, and the `originate_executor` and `bridge_executor` attempts.
+  The live inbound wake retries a busy per-call execution lock up to three
+  times at 50 ms intervals. The samples may include retries or cancellations.
+  Use browser ICE/DTLS stats and call evidence for the
+  earlier WebRTC negotiation and decoded audio timing.
 - SQL-backed readings are cached. Confirm
   `outbound_dialer:inbound_database_fresh == 1` before using them for recovery.
   Each SQL, trunk and switch collector can refresh independently, with one
