@@ -31,7 +31,7 @@ export async function acceptInboundOffer(
   pool: pg.Pool,
   actor: DeskActor,
   offerId: string,
-  input: DeskMutationRequest,
+  input: DeskMutationRequest & { preparedLegUuid?: string },
   checkpoint?: (a: CallAdmission) => Promise<void>
 ): Promise<AcceptCallOfferResponse | { conflict: string }> {
   const found = (
@@ -126,8 +126,24 @@ export async function acceptInboundOffer(
         ).rowCount
       )
         return { conflict: "coordination_unavailable" };
+      const prepared =
+        input.preparedLegUuid &&
+        (
+          await db.query("select 1 from inbound_queues where id=$1 and prepare_media_enabled for share", [
+            call.inbound_queue_id
+          ])
+        ).rowCount
+          ? (
+              await db.query(
+                `update inbound_media_preparations set adopted_at=clock_timestamp()
+            where offer_id=$1 and ready_at is not null and dialog_id is not null and discarded_at is null
+              and adopted_at is null and leg_uuid=$2 and expires_at>clock_timestamp() returning leg_uuid`,
+                [offerId, input.preparedLegUuid]
+              )
+            ).rows[0]
+          : undefined;
       const participantId = randomUUID(),
-        agentUuid = randomUUID(),
+        agentUuid = prepared?.leg_uuid ?? randomUUID(),
         operationId = randomUUID(),
         bridgeId = randomUUID(),
         guardId = randomUUID();
@@ -139,8 +155,10 @@ export async function acceptInboundOffer(
       await a.transition(slot, "connecting");
       const leg = (
         await db.query(
-          "insert into call_legs(call_id,type,participant_id,freeswitch_uuid,sip_uri,state) values($1,'agent',$2,$3,$4,'created') returning id",
-          [call.id, participantId, agentUuid, desk.verified_endpoint]
+          `insert into call_legs(call_id,type,participant_id,freeswitch_uuid,sip_uri,state,answered_at)
+           values($1,'agent',$2,$3,$4,case when $5::bool then 'answered' else 'created' end,
+           case when $5::bool then clock_timestamp() end) returning id`,
+          [call.id, participantId, agentUuid, desk.verified_endpoint, Boolean(prepared)]
         )
       ).rows[0].id;
       const response: AcceptCallOfferResponse = {
@@ -148,7 +166,8 @@ export async function acceptInboundOffer(
         revision: desk.revision,
         callId: call.id,
         operationId,
-        offerId
+        offerId,
+        ...(prepared ? { preparedLegUuid: agentUuid } : {})
       };
       const deadline = (
         await db.query("select clock_timestamp()+$1::int*interval '1 millisecond' as at", [

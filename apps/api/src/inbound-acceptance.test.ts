@@ -62,6 +62,10 @@ test("E02 U: fixed originate/bridge/guard/cleanup commands use one verified D01 
   assert.ok(command.endsWith(`${endpoint} &park()`));
   assert.ok(command.includes(`sip_h_X-Outbound-Dialer-Operation-ID=${op.id}`));
   assert.ok(command.includes(`sip_h_X-Outbound-Dialer-Leg-ID=${agentUuid}`));
+  assert.equal(
+    inboundConnectionCommand({ ...op, request: { ...op.request, response: { preparedLegUuid: agentUuid } } }),
+    `uuid_setvar ${agentUuid} outbound_dialer_call_id ${callId}`
+  );
   for (const bad of [
     `${endpoint},${endpoint}`,
     `${endpoint}|${endpoint}`,

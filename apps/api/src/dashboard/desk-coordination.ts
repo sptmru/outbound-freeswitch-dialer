@@ -54,8 +54,11 @@ export async function readDeskCoordination(
       select jsonb_build_object('id',o.id,'callId',o.call_id,'kind',o.kind,'transferId',o.transfer_id,
         'state',o.state,'deadlineAt',o.deadline_at,'campaignId',c.campaign_id,
         'callingNumber',coalesce(case when c.direction='outbound' then c.normalized_destination_number
-          else c.calling_number end,'unknown'),'closureReason',o.reason) as payload
+          else c.calling_number end,'unknown'),'closureReason',o.reason)
+        || case when o.kind='inbound' and q.prepare_media_enabled
+             then '{"prepareMedia":true}'::jsonb else '{}'::jsonb end as payload
       from call_offers o join calls c on c.id=o.call_id
+      left join inbound_queues q on q.id=c.inbound_queue_id
       left join inbound_ingress_evidence e on e.call_id=c.id
       left join call_transfers t on t.id=o.transfer_id
       where o.agent_id=a.id and o.state='pending' and o.deadline_at>statement_timestamp()

@@ -330,6 +330,7 @@ export function App() {
         occupied: desk.coordination.slot.state !== "free",
         session: desk.coordination.session,
         ...(pendingInbound ? { pendingInbound } : {}),
+        ...(pendingInbound?.prepareMedia ? { prepareInboundOfferId: pendingInbound.id } : {}),
         ...(desk.activeCall?.state === "connecting" ? { connectingInboundCallId: desk.activeCall.id } : {})
       }
     : undefined;

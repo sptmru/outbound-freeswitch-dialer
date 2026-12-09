@@ -98,6 +98,7 @@ export interface DeskSessionResponse {
   session: DeskSessionSnapshot | null;
 }
 export interface CallOfferSnapshot {
+  prepareMedia?: true;
   id: string;
   callId: string;
   kind: "inbound" | "transfer";
@@ -171,7 +172,12 @@ export interface TransferTargetsResponse {
   items: Array<{ agentId: string; name: string; available: boolean; reason: string | null }>;
 }
 /** Acceptance is a reservation/connection attempt, never a confirmed bridge. */
+export interface AcceptCallOfferRequest extends DeskMutationRequest {
+  preparedLegUuid?: string;
+}
+
 export interface AcceptCallOfferResponse {
+  preparedLegUuid?: string;
   status: "connecting";
   revision: DeskRevision;
   callId: string;
@@ -225,6 +231,7 @@ export type InboundQueueRoutingMode = "selected_campaign" | "all_available_agent
 export interface InboundQueueConfiguration {
   routingMode?: InboundQueueRoutingMode;
   earlyMediaEnabled?: boolean;
+  prepareMediaEnabled?: boolean;
   offerTimeoutMs: number;
   queueTimeoutMs: number;
   connectTimeoutMs: number;

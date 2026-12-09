@@ -19,7 +19,8 @@ test("E04.3 U: inbound, native outbound and transfer share exact pinned endpoint
     }
   } as unknown as DurableCommand;
   for (const command_kind of ["originate", "rebridge"] as const) {
-    const command = serviceInviteCommand({ ...op, command_kind });
+    const operation = { ...op, command_kind };
+    const command = serviceInviteCommand(operation);
     assert.ok(command.endsWith(`${endpoint} &park()`));
     assert.ok(command.includes("media_webrtc=true"));
     assert.doesNotMatch(command, /ice_lite=/);
@@ -31,6 +32,13 @@ test("E04.3 U: inbound, native outbound and transfer share exact pinned endpoint
   }
   const inbound = { ...op, request: { ...op.request, inboundConnection: true } };
   assert.match(serviceInviteCommand(inbound), /media_webrtc=true,ice_lite=true,/);
+  const warm = serviceInviteCommand({ ...op, request: { ...op.request, inboundPreparation: true } }, [
+    "park_timeout=35",
+    "outbound_dialer_leg_type=agent"
+  ]);
+  assert.match(warm, /Invite-Kind=inbound_prepare,park_timeout=35,/);
+  assert.doesNotMatch(warm, /outbound_dialer_call_id=/);
+  assert.ok(warm.endsWith(`${endpoint} &park()`));
   const sipEndpoint = endpoint.replace("transport=ws", "transport=udp");
   assert.doesNotMatch(
     serviceInviteCommand({ ...inbound, request: { ...inbound.request, endpoint: sipEndpoint } }),

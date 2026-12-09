@@ -15,6 +15,7 @@ export interface DeskControl {
   session?: DeskSessionSnapshot | null;
   pendingInbound?: Pick<CallOfferSnapshot, "callId" | "deadlineAt">;
   connectingInboundCallId?: string;
+  prepareInboundOfferId?: string;
 }
 const deskIdentityKey = (userId: string) => `outbound_dialer_desk_identity:${userId}`;
 const deskIdentity = (session: DeskSessionSnapshot) => `${session.id}/${session.bindingGeneration}`;

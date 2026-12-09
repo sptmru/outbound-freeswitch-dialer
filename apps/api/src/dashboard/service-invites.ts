@@ -5,6 +5,7 @@ import { requireUser } from "../auth/routes.js";
 import { recordServiceInviteAuthorization } from "../inbound-metrics.js";
 import { AdmissionError } from "../call-admission.js";
 import { authorizeServiceInvite, serviceInviteSchema } from "../service-invites.js";
+import { authorizePreparedMedia } from "../inbound-media-preparation.js";
 
 export function registerServiceInviteRoutes(app: FastifyInstance, config: AppConfig, pool: pg.Pool) {
   app.post("/agent/service-invites/authorize", async (request, reply) => {
@@ -15,12 +16,12 @@ export function registerServiceInviteRoutes(app: FastifyInstance, config: AppCon
     const agent = (await pool.query("select id from agents where user_id=$1", [user.id])).rows[0];
     let authorized = false;
     try {
-      if (agent)
-        authorized = await authorizeServiceInvite(
-          pool,
-          { agentId: agent.id, userId: user.id, authVersion: user.auth_version },
-          input
-        );
+      if (agent) {
+        const actor = { agentId: agent.id, userId: user.id, authVersion: user.auth_version };
+        authorized = await authorizeServiceInvite(pool, actor, input);
+        if (!authorized && config.CALL_COORDINATION_ENABLED)
+          authorized = await authorizePreparedMedia(pool, actor, input);
+      }
     } catch (error) {
       if (!(error instanceof AdmissionError)) throw error;
       recordServiceInviteAuthorization("admission_unavailable");

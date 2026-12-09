@@ -136,6 +136,24 @@ const campaignParams = params("campaignId", "Campaign identifier");
 const contactParams = params("contactId", "Contact identifier");
 const recordingParams = params("recordingId", "Voicemail recording identifier");
 const supervisorSessionParams = params("sessionId", "Supervisor session identifier");
+for (const action of ["prepare-media", "activate-media"] as const)
+  add(
+    "POST",
+    `/agent/call-offers/:offerId/${action}`,
+    action === "prepare-media"
+      ? "Prepare pending inbound browser media"
+      : "Activate accepted inbound browser media",
+    "Uses the inbound queue's media preparation setting. The original Accept operation retains winner and bridge authority.",
+    {
+      params: params("offerId", "Inbound offer identifier"),
+      body:
+        action === "prepare-media"
+          ? ref("DeskMutationRequest")
+          : object({ legUuid: { type: "string", format: "uuid" } }),
+      success: object({ ok: { type: "boolean" } }),
+      errors: [400, 401, 403, 404, 409]
+    }
+  );
 add(
   "POST",
   "/agent/call-offers/:offerId/accept",
@@ -143,7 +161,7 @@ add(
   "Atomically claims one winning slot and durable connection intent. Returns connecting before media; only correlated FreeSWITCH bridge evidence confirms connection. Requires the staged native executor dependency.",
   {
     params: params("offerId", "Inbound offer identifier"),
-    body: ref("DeskMutationRequest"),
+    body: ref("AcceptCallOfferRequest"),
     success: ref("AcceptCallOfferResponse"),
     errors: [400, 401, 403, 409]
   }

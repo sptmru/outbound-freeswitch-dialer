@@ -54,6 +54,7 @@ type Resource =
   | "transfer_overlap"
   | "trunk_call"
   | "external_forward";
+const channelResources: Resource[] = ["customer_channel", "browser_channel", "supervisor_channel"];
 export interface CapacityRequest {
   kind: CapacityKind;
   callId: string;
@@ -127,10 +128,21 @@ export class CallCapacity {
     this.assertLocked();
     return (
       await this.client.query<{ resource_type: Resource; scope_id: string; used: string }>(
-        `select resource_type,scope_id,sum(units)::text as used from call_capacity_reservations
-       where state<>'released' group by resource_type,scope_id order by resource_type,scope_id`
+        `select resource_type,scope_id,sum(units)::text as used from (
+          select resource_type,scope_id,units from call_capacity_reservations where state<>'released'
+          union all
+          select 'browser_channel','deployment',1 from inbound_media_preparations
+          where adopted_at is null and retired_at is null
+        ) as claims group by resource_type,scope_id order by resource_type,scope_id`
       )
     ).rows;
+  }
+  async hasFreeChannel() {
+    const limits = await this.limits();
+    const used = (await this.usage())
+      .filter((r) => channelResources.includes(r.resource_type))
+      .reduce((n, r) => n + BigInt(r.used), 0n);
+    return used < BigInt(limits.channels);
   }
   async claim(input: CapacityRequest) {
     this.assertLocked(input.callId, input.agentId);
@@ -240,8 +252,7 @@ export class CallCapacity {
       }
     };
     const delta = (...resources: Resource[]) => plan.filter((p) => resources.includes(p.resource)).length;
-    const channels: Resource[] = ["customer_channel", "browser_channel", "supervisor_channel"];
-    check("channels", used(channels), delta(...channels), limits.channels);
+    check("channels", used(channelResources), delta(...channelResources), limits.channels);
     check("trunk", used(["trunk_call"]), delta("trunk_call"), limits.trunk);
     check("forwarding", used(["external_forward"]), delta("external_forward"), limits.forwarding);
     check("supervisor", used(["supervisor_channel"]), delta("supervisor_channel"), limits.supervisor);

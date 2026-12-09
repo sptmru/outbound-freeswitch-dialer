@@ -12,6 +12,7 @@ export const inboundQueueConfigurationSchema = z
   .object({
     routingMode: z.enum(["selected_campaign", "all_available_agents"]).default("selected_campaign"),
     earlyMediaEnabled: z.boolean().default(false),
+    prepareMediaEnabled: z.boolean().optional(),
     offerTimeoutMs: z.number().int().min(5000).max(30000).default(15000),
     queueTimeoutMs: z.number().int().min(15000).max(300000).default(60000),
     connectTimeoutMs: z.number().int().min(6000).max(15000).default(10000),

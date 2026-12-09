@@ -715,7 +715,10 @@ export type CallStartResponse =
   | AgentDeskResponse
   | Extract<import("./types").CoordinationMutationResponse, { status: "started" | "deferred" }>;
 
-export async function acceptCallOffer(offerId: string, input: DeskMutationRequest) {
+export async function acceptCallOffer(
+  offerId: string,
+  input: DeskMutationRequest & { preparedLegUuid?: string }
+) {
   return apiFetch<import("./types").AcceptCallOfferResponse>(
     `/agent/call-offers/${encodeURIComponent(offerId)}/accept`,
     {
@@ -723,6 +726,18 @@ export async function acceptCallOffer(offerId: string, input: DeskMutationReques
       body: JSON.stringify(input)
     }
   );
+}
+export function prepareInboundMedia(offerId: string, input: DeskMutationRequest) {
+  return apiFetch<{ ok: boolean }>(`/agent/call-offers/${encodeURIComponent(offerId)}/prepare-media`, {
+    method: "POST",
+    body: JSON.stringify(input)
+  });
+}
+export function activateInboundMedia(offerId: string, legUuid: string) {
+  return apiFetch<{ ok: boolean }>(`/agent/call-offers/${encodeURIComponent(offerId)}/activate-media`, {
+    method: "POST",
+    body: JSON.stringify({ legUuid })
+  });
 }
 export async function ignoreCallOffer(offerId: string, input: DeskMutationRequest) {
   return apiFetch<import("./types").CoordinationMutationResponse>(

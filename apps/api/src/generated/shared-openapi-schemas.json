@@ -204,6 +204,7 @@
     "$id": "CallOfferSnapshot",
     "type": "object",
     "properties": {
+      "prepareMedia": { "type": "boolean", "const": true },
       "id": { "type": "string" },
       "callId": { "type": "string" },
       "kind": { "type": "string", "enum": ["inbound", "transfer"] },
@@ -413,10 +414,25 @@
     "required": ["revision", "items"],
     "additionalProperties": false
   },
+  "AcceptCallOfferRequest": {
+    "$id": "AcceptCallOfferRequest",
+    "type": "object",
+    "properties": {
+      "deskSessionId": { "type": "string" },
+      "expectedRevision": { "$ref": "DeskRevision#" },
+      "bindingGeneration": { "$ref": "BindingGeneration#" },
+      "idempotencyKey": { "type": "string" },
+      "preparedLegUuid": { "type": "string" }
+    },
+    "additionalProperties": false,
+    "required": ["bindingGeneration", "deskSessionId", "expectedRevision", "idempotencyKey"],
+    "description": "Acceptance is a reservation/connection attempt, never a confirmed bridge."
+  },
   "AcceptCallOfferResponse": {
     "$id": "AcceptCallOfferResponse",
     "type": "object",
     "properties": {
+      "preparedLegUuid": { "type": "string" },
       "status": { "type": "string", "const": "connecting" },
       "revision": { "$ref": "DeskRevision#" },
       "callId": { "type": "string" },
@@ -424,8 +440,7 @@
       "offerId": { "type": "string" }
     },
     "required": ["status", "revision", "callId", "operationId", "offerId"],
-    "additionalProperties": false,
-    "description": "Acceptance is a reservation/connection attempt, never a confirmed bridge."
+    "additionalProperties": false
   },
   "CoordinationMutationResponse": {
     "$id": "CoordinationMutationResponse",
@@ -511,6 +526,7 @@
     "properties": {
       "routingMode": { "$ref": "InboundQueueRoutingMode#" },
       "earlyMediaEnabled": { "type": "boolean" },
+      "prepareMediaEnabled": { "type": "boolean" },
       "offerTimeoutMs": { "type": "number" },
       "queueTimeoutMs": { "type": "number" },
       "connectTimeoutMs": { "type": "number" },

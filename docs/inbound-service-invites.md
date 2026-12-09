@@ -99,6 +99,25 @@ inbound dialog can use it. If the offer disappears or expires before use, the
 Desk closes the peer. Remote ICE checks, DTLS and the caller bridge still
 follow acceptance.
 
+### Prepared media pilot
+
+When an administrator enables **Warm up WebRTC while ringing** in an inbound
+queue, the Desk can ask
+`POST /agent/call-offers/:offerId/prepare-media` to park an isolated WebRTC leg
+for the pending offer. The service INVITE authorizes an exact offer, Desk
+binding and physical dialog. The browser sends a silent track and keeps the
+microphone closed. The parked leg stays outside the caller's media path.
+
+The browser includes `preparedLegUuid` in Accept only when that dialog is
+connected. The ordinary admission transaction picks the winner and can
+adopt the exact parked leg. If either side lacks readiness, the normal
+originate path runs. After acceptance, the browser installs the microphone
+track and calls `POST /agent/call-offers/:offerId/activate-media`. The bridge
+still requires the FreeSWITCH decoded-media check. Ignore, offer expiry,
+caller cancellation, binding revocation and disabling the queue setting
+discard unused legs. Preparation uses one available channel from the existing
+capacity budget. Cleanup checks switch absence before releasing that channel.
+
 The Agent Desk refreshes the call snapshot promptly if browser audio starts
 while the inbound call is still shown as connecting. The server's confirmed
 bridge determines the connected status.

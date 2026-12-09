@@ -500,6 +500,8 @@ export function AgentDesk({
           mutation={mutation}
           outputId={softphone.audioSetup.selectedOutputId}
           busy={callNextPending}
+          activatePreparedInbound={softphone.activatePreparedInbound}
+          getPreparedInboundLeg={softphone.getPreparedInboundLeg}
           run={runOffer}
           refresh={refreshDesk}
         />

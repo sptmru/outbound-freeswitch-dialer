@@ -26,6 +26,8 @@ export function inboundConnectionCommand(op: DurableCommand) {
   switch (r.connectionAction) {
     case "originate": {
       assert.equal(op.target_uuid, r.agentUuid);
+      if ((r.response as { preparedLegUuid?: string } | undefined)?.preparedLegUuid === op.target_uuid)
+        return `uuid_setvar ${r.agentUuid} outbound_dialer_call_id ${op.call_id}`;
       return serviceInviteCommand(op);
     }
     case "bridge":
@@ -353,7 +355,9 @@ export function inboundConnectionExecutor(
     do {
       const state = (
         await pool.query(
-          `select o.state,c.ended_at,l.ended_at as leg_ended,o.deadline_at<=clock_timestamp() as expired
+          `select o.state,c.ended_at,l.ended_at as leg_ended,o.deadline_at<=clock_timestamp() as expired,
+            exists(select 1 from inbound_media_preparations m where m.leg_uuid::text=$2
+              and m.activated_at is not null and m.adopted_at is not null) as activated
            from call_operations o join calls c on c.id=o.call_id
            join call_legs l on l.call_id=c.id and l.freeswitch_uuid=$2
            where o.id=$1 and c.id=$3`,
@@ -364,6 +368,13 @@ export function inboundConnectionExecutor(
       // already-sent commands. Only an unstarted bridge waits on media.
       if (!state || state.state !== "pending" || state.ended_at || state.leg_ended || state.expired)
         return true;
+      if (
+        (root.request.response as { preparedLegUuid?: string } | undefined)?.preparedLegUuid &&
+        !state.activated
+      ) {
+        if (pollMedia) await delay(50);
+        continue;
+      }
       try {
         await measureInboundConnectionPhase("refresh_media_stats", () =>
           command(`uuid_set_media_stats ${uuid}`)

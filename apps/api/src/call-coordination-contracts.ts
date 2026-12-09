@@ -137,6 +137,7 @@ export const callOfferSnapshotSchema = z
     id: uuid,
     callId: uuid,
     kind: z.enum(["inbound", "transfer"]),
+    prepareMedia: z.literal(true).optional(),
     transferId: uuid.nullable(),
     state: z.enum(offerStates),
     deadlineAt: z.iso.datetime({ offset: true }),
@@ -238,6 +239,7 @@ export const coordinationErrorSchema = z
 export const acceptCallOfferResponseSchema = z
   .object({
     status: z.literal("connecting"),
+    preparedLegUuid: uuid.optional(),
     revision: deskRevisionSchema,
     callId: uuid,
     operationId: uuid,

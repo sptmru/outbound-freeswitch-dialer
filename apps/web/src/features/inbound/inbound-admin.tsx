@@ -25,6 +25,7 @@ import { deleteInbound, loadInbound, saveInbound, type Resources } from "./inbou
 export const queueDefaults: InboundQueueConfiguration = {
   routingMode: "selected_campaign",
   earlyMediaEnabled: false,
+  prepareMediaEnabled: false,
   offerTimeoutMs: 15000,
   queueTimeoutMs: 60000,
   connectTimeoutMs: 10000,
@@ -530,6 +531,18 @@ function InboundEditor({
                             setQueue({
                               ...queue,
                               configuration: { ...queue.configuration, earlyMediaEnabled: e.target.checked }
+                            })
+                          }
+                        />
+                      </Field>
+                      <Field label="Warm up WebRTC while ringing">
+                        <input
+                          type="checkbox"
+                          checked={queue.configuration.prepareMediaEnabled ?? false}
+                          onChange={(e) =>
+                            setQueue({
+                              ...queue,
+                              configuration: { ...queue.configuration, prepareMediaEnabled: e.target.checked }
                             })
                           }
                         />

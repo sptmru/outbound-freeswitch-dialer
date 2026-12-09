@@ -37,6 +37,11 @@ waiting audio and no-answer handling. An agent's outbound selection stays in pla
 A saved mode applies to new calls once FreeSWITCH applies the queue revision.
 Waiting calls and retries keep their original mode.
 
+In a queue editor, **Warm up WebRTC while ringing** prepares browser media
+before Accept when channel capacity is available. The switch is off for new
+queues. Saving it off closes unused preparations for that queue. See
+[prepared inbound media](inbound-service-invites.md#prepared-media-pilot).
+
 Uploads use the existing WAV/MP3 library and decoder. **Upload inbound audio** always
 sends `useForCampaign=false`; it cannot change outbound voicemail. The paged audio
 library is loaded completely, and selections are filtered by campaign/readiness.

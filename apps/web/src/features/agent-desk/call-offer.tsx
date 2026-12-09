@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { PhoneIncoming, PhoneForwarded } from "lucide-react";
-import type { AgentDeskResponse, DeskMutationRequest } from "../../types";
+import type { AcceptCallOfferResponse, AgentDeskResponse, DeskMutationRequest } from "../../types";
 import { acceptCallOffer, ignoreCallOffer } from "../../api";
 import { actionUnavailable } from "./coordination";
 import { createRingbackWaveBlob } from "../../browser-ringback";
@@ -61,6 +61,8 @@ export function CallOfferCard({
   mutation,
   outputId,
   busy,
+  getPreparedInboundLeg,
+  activatePreparedInbound,
   run,
   refresh
 }: {
@@ -69,6 +71,8 @@ export function CallOfferCard({
   mutation: DeskMutationRequest | null;
   outputId: string;
   busy: boolean;
+  getPreparedInboundLeg?: (offerId: string) => string | undefined;
+  activatePreparedInbound?: (response: AcceptCallOfferResponse) => Promise<void>;
   run: (action: () => Promise<unknown>, kind: "accept" | "ignore") => Promise<void>;
   refresh: () => Promise<void>;
 }) {
@@ -78,7 +82,10 @@ export function CallOfferCard({
   const previous = useRef<string | undefined>(undefined);
   const [pending, setPending] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const retry = useRef<{ signature: string; input: DeskMutationRequest } | null>(null);
+  const retry = useRef<{
+    signature: string;
+    input: DeskMutationRequest & { preparedLegUuid?: string };
+  } | null>(null);
   const scope = `${offer?.id}/${offer?.state}/${mutation?.deskSessionId}/${mutation?.expectedRevision}/${mutation?.bindingGeneration}/${desk.coordination?.transfer?.state}/${desk.coordination?.slot.state}`;
   const latestScope = useRef(scope);
   latestScope.current = scope;
@@ -116,11 +123,20 @@ export function CallOfferCard({
   async function act(kind: "accept" | "ignore") {
     if (!visible || !mutation || busy || pending) return;
     const signature = `${offer.id}/${kind}/${mutation.deskSessionId}/${mutation.expectedRevision}/${mutation.bindingGeneration}`;
-    if (retry.current?.signature !== signature) retry.current = { signature, input: mutation };
+    if (retry.current?.signature !== signature) {
+      const preparedLegUuid =
+        kind === "accept" && offer.prepareMedia ? getPreparedInboundLeg?.(offer.id) : undefined;
+      retry.current = { signature, input: preparedLegUuid ? { ...mutation, preparedLegUuid } : mutation };
+    }
     setPending(true);
     try {
       await run(async () => {
-        await (kind === "accept" ? acceptCallOffer : ignoreCallOffer)(offer.id, retry.current!.input);
+        if (kind === "accept") {
+          const response = await acceptCallOffer(offer.id, retry.current!.input);
+          if (response?.preparedLegUuid) await activatePreparedInbound?.(response);
+        } else {
+          await ignoreCallOffer(offer.id, retry.current!.input);
+        }
         if (latestScope.current !== scope) return;
         closed.current.add(offer.id);
         setNow(Date.now());
