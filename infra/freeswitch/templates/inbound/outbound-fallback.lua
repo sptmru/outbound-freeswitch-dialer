@@ -3,6 +3,7 @@ local api = freeswitch.API()
 local uuid = session:get_uuid()
 local operation, deadline, audio = argv[1], tonumber(argv[2]), argv[3]
 local flowDeadline = tonumber(argv[4]) or deadline
+local voicemail = argv[5] == "voicemail"
 local commandJob, commandCore = session:getVariable("outbound_dialer_command_job"), session:getVariable("outbound_dialer_command_core")
 local function receipt(state)
   if not commandJob then return true end
@@ -25,6 +26,35 @@ api:execute("sched_del", uuid)
 session:execute("sched_hangup", tostring(deadline) .. " ALLOTTED_TIMEOUT")
 session:setVariable("playback_terminators", "none")
 if not session:ready() then return end
+if voicemail then
+  local function finish(outcome)
+    local recorded = outcome == "recorded"
+    receipt(recorded and "completed" or "failed")
+    -- This event must also survive caller BYE during recording.
+    local result = freeswitch.Event("CUSTOM", "outbound_dialer::inbound_fallback_" .. (recorded and "completed" or "failed"))
+    result:addHeader("Unique-ID", uuid)
+    result:addHeader("Outbound-Dialer-Call-ID", uuid)
+    result:addHeader("Outbound-Dialer-Operation-ID", operation)
+    result:addHeader("Outbound-Dialer-Voicemail-Outcome", outcome)
+    result:fire()
+    if session:ready() then session:hangup("NORMAL_CLEARING") end
+  end
+  session:answer()
+  session:execute("playback", "tone_stream://%(500,0,1000)")
+  if not session:ready() then finish("no_message"); return end
+  local remaining = deadline - os.time()
+  if remaining < 1 then finish("no_message"); return end
+  local temporary = audio .. ".partial.wav"
+  session:recordFile(temporary, remaining, 0, 0)
+  local milliseconds = tonumber(session:getVariable("record_ms"))
+  if milliseconds and milliseconds >= 1000 and os.rename(temporary, audio) then
+    finish("recorded")
+  else
+    os.remove(temporary)
+    finish(milliseconds and milliseconds < 1000 and "no_message" or "failed")
+  end
+  return
+end
 event("started")
 session:execute("playback", audio)
 if not session:ready() then receipt("failed"); return end

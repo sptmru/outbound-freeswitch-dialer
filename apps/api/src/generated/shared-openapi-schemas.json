@@ -571,6 +571,15 @@
       },
       {
         "type": "object",
+        "properties": {
+          "type": { "type": "string", "const": "voicemail" },
+          "timeoutMs": { "type": "number" }
+        },
+        "required": ["type", "timeoutMs"],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
         "properties": { "type": { "type": "string", "const": "hangup" } },
         "required": ["type"],
         "additionalProperties": false

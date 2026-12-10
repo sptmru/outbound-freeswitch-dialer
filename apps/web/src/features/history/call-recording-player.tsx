@@ -2,7 +2,15 @@ import { useEffect, useState } from "react";
 import { getCallRecordingAudioUrl } from "../../api";
 import { getErrorMessage } from "../../lib/errors";
 
-export function CallRecordingPlayer({ callId, leadName }: { callId: string; leadName: string }) {
+export function CallRecordingPlayer({
+  callId,
+  leadName,
+  title = "Call recording"
+}: {
+  callId: string;
+  leadName: string;
+  title?: string;
+}) {
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -22,9 +30,9 @@ export function CallRecordingPlayer({ callId, leadName }: { callId: string; lead
   }, [callId]);
   return (
     <div className="call-recording-player">
-      <strong>Call recording</strong>
+      <strong>{title}</strong>
       {url ? (
-        <audio aria-label={`Call recording for ${leadName}`} controls preload="metadata" src={url} />
+        <audio aria-label={`${title} for ${leadName}`} controls preload="metadata" src={url} />
       ) : (
         <span aria-live="polite">{error ?? "Preparing secure playback…"}</span>
       )}

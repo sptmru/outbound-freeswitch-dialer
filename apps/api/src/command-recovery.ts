@@ -4,6 +4,7 @@ import { withCallAdmission } from "./call-admission.js";
 import { updateAgentCallSlot, type SlotToken } from "./agent-call-slots.js";
 import type { CallExecutor, DurableCommand } from "./call-executor.js";
 import { ingressUuid } from "./ingress-journal.js";
+import { recoverInboundVoicemailFile } from "./inbound-fallback.js";
 
 export const commandReceiptAckIntervalMs = 1000;
 
@@ -62,13 +63,20 @@ export async function recoverCommandReceipts(
       if (["unarmed", "revoked", "obsolete"].includes(state)) {
         await withCallAdmission(db, { callIds: [callId] }, async () => {
           if (!valid()) throw new Error("recovery_observation_changed");
+          const recorded =
+            state === "obsolete" &&
+            row.command_kind === "record_voicemail" &&
+            (await recoverInboundVoicemailFile(db, row));
           await db.query(
-            `update call_operations set state='failed',resolved_at=clock_timestamp(),
+            `update call_operations set state=$4,resolved_at=clock_timestamp(),
              result=$2,resolution_evidence=$3 where id=$1 and resolved_at is null`,
             [
               row.id,
-              { outcome: "interrupted", fence: state, core: receipt?.core ?? null },
-              `H01 native sender fence: ${state}; no old frame or producer may act`
+              { outcome: recorded ? "recorded" : "interrupted", fence: state, core: receipt?.core ?? null },
+              recorded
+                ? "Published voicemail WAV from fenced native incarnation"
+                : `H01 native sender fence: ${state}; no old frame or producer may act`,
+              recorded ? "succeeded" : "failed"
             ]
           );
         });

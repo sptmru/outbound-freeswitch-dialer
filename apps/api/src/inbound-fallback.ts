@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdir, stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import type pg from "pg";
 import { withCallAdmission, type CallAdmission } from "./call-admission.js";
 import { enqueueCallCommand, type DurableCommand, type CallExecutor } from "./call-executor.js";
@@ -17,13 +19,16 @@ import {
 } from "./inbound-forwarding.js";
 import { ingressUuid } from "./ingress-journal.js";
 
+const defaultRecordingDir = "/var/lib/freeswitch/storage/recordings/calls";
+
 /** SQL-only timer/restart entry point. Acceptance and fallback share admission locks.
  * A pending operation is returned for wake-up, never permission to resend. */
 async function advanceOnce(
   pool: pg.Pool,
   callId: string,
   checkpoint?: (a: CallAdmission) => Promise<void>,
-  forwarding?: ForwardingConfig
+  forwarding?: ForwardingConfig,
+  recordingDir = defaultRecordingDir
 ): Promise<DurableCommand | null> {
   const db = await pool.connect();
   try {
@@ -93,7 +98,7 @@ async function advanceOnce(
           [callId]
         )
       ).rows[0];
-      if (previous?.command_kind === "hangup") return null;
+      if (previous?.command_kind === "hangup" || previous?.command_kind === "record_voicemail") return null;
       const step = previous ? Number(previous.request.step) + 1 : 0;
       const expired = (
         await db.query("select $1::timestamptz<=clock_timestamp() as expired", [run.deadline_at])
@@ -195,6 +200,8 @@ async function advanceOnce(
       }
       // Playback continuation reuses the retained customer and original flow deadline.
       const play = action?.type === "play_audio";
+      const voicemail = action?.type === "voicemail";
+      const kind = play ? "play_audio" : voicemail ? "record_voicemail" : "hangup";
       const asset = play
         ? v.audio_snapshot.find((x: { recordingId: string }) => x.recordingId === action.recordingId)
         : null;
@@ -202,7 +209,8 @@ async function advanceOnce(
         inboundFallback: true,
         step,
         flowVersionId: run.flow_version_id,
-        action: play ? "play_audio" : "hangup",
+        action: kind,
+        ...(voicemail ? { recordingPath: join(recordingDir, `${callId}.wav`) } : {}),
         audio: asset?.runtimeFilePath ?? null,
         reason: expired
           ? "flow_deadline"
@@ -217,17 +225,17 @@ async function advanceOnce(
       const deadline = (
         await db.query(
           `select case when $1 then least($2::timestamptz,clock_timestamp()+$3::int*interval '1 millisecond') else clock_timestamp()+interval '3 seconds' end as at`,
-          [play, run.deadline_at, action?.timeoutMs ?? 3000]
+          [play || voicemail, run.deadline_at, action?.timeoutMs ?? 3000]
         )
       ).rows[0].at;
-      if (play) request.deadlineEpoch = String(Math.floor(new Date(deadline).getTime() / 1000));
+      if (play || voicemail) request.deadlineEpoch = String(Math.floor(new Date(deadline).getTime() / 1000));
       const { operation } = await enqueueCallCommand(a, {
         id: randomUUID(),
         callId,
         scope: `inbound-fallback:${callId}`,
         key: String(step),
         fingerprint: requestFingerprint("POST", "internal/inbound-fallback", callId, request),
-        kind: play ? "play_audio" : "hangup",
+        kind,
         generation: "1",
         commandUuid: randomUUID(),
         targetUuid: callId,
@@ -245,11 +253,12 @@ export async function advanceInboundFallback(
   pool: pg.Pool,
   callId: string,
   checkpoint?: (a: CallAdmission) => Promise<void>,
-  forwarding?: ForwardingConfig
+  forwarding?: ForwardingConfig,
+  recordingDir?: string
 ): Promise<DurableCommand | null> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await advanceOnce(pool, callId, checkpoint, forwarding);
+      return await advanceOnce(pool, callId, checkpoint, forwarding, recordingDir);
     } catch (error) {
       if (attempt >= 2 || !(error instanceof Error) || error.message !== "discovery_changed") throw error;
     }
@@ -264,6 +273,11 @@ export function inboundFallbackCommand(op: DurableCommand) {
   );
   if (op.command_kind === "forward_external") return inboundForwardingCommand(op);
   if (op.command_kind === "hangup") return `uuid_kill ${op.call_id} NORMAL_CLEARING`;
+  if (op.command_kind === "record_voicemail") {
+    const path = voicemailPath(op);
+    assert.match(String(op.request.deadlineEpoch), /^[1-9][0-9]{9,11}$/);
+    return `uuid_transfer ${op.call_id} inbound_voicemail:${op.id}:${op.request.deadlineEpoch}:${path} XML inbound-fallback`;
+  }
   const path = op.request.audio;
   assert.ok(typeof path === "string" && /^\/[A-Za-z0-9_./-]+$/.test(path) && !path.split("/").includes(".."));
   assert.match(String(op.request.deadlineEpoch), /^[1-9][0-9]{9,11}$/);
@@ -275,6 +289,31 @@ export function inboundFallbackCommand(op: DurableCommand) {
   const flowDeadline = flow === undefined ? "" : `:${flow}`;
   return `uuid_transfer ${op.call_id} inbound_fallback:${op.id}:${op.request.deadlineEpoch}:${path}${flowDeadline} XML inbound-fallback`;
 }
+function voicemailPath(op: DurableCommand): string {
+  const path = op.request.recordingPath;
+  assert.ok(typeof path === "string" && /^\/[A-Za-z0-9_./-]+$/.test(path) && !path.split("/").includes(".."));
+  assert.ok(path.endsWith(`/${op.call_id}.wav`));
+  return path;
+}
+
+// Only the native recorder can publish the final filename. A partial capture
+// must never become playable during recovery.
+export async function recoverInboundVoicemailFile(db: pg.Pool | pg.PoolClient, op: DurableCommand) {
+  const path = voicemailPath(op);
+  try {
+    if (!(await stat(path)).isFile()) return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  await db.query(
+    `update calls set call_recording_path=$2,call_recording_status='recording',updated_at=now()
+     where id=$1 and call_recording_path is null and call_recording_status in ('pending','disabled')`,
+    [op.call_id, path]
+  );
+  return true;
+}
+
 export async function persistInboundFallbackJob(db: pg.Pool | pg.PoolClient, job: BackgroundJobEvidence) {
   if (!ingressUuid.test(job.jobUuid)) return false;
   const op = (
@@ -297,12 +336,30 @@ export async function persistInboundFallbackEvent(pool: pg.Pool, h: Record<strin
     callId = h["outbound-dialer-call-id"];
   if (!ingressUuid.test(id ?? "") || !ingressUuid.test(callId ?? "") || h["unique-id"] !== callId)
     return true;
+  const voicemail = h["outbound-dialer-voicemail-outcome"];
+  const outcome = ["recorded", "no_message", "failed"].includes(voicemail) ? voicemail : null;
   await pool.query(
-    `insert into call_events(call_id,event_type,freeswitch_event_name,freeswitch_event_uuid,customer_leg_uuid,raw_json)
-    select o.call_id,$3,'CUSTOM',$4,o.target_uuid,$5 from call_operations o
-    where o.id=$1 and o.call_id=$2::uuid and o.target_uuid=$2::uuid and o.request->>'inboundFallback'='true' and o.command_kind='play_audio'
-    and exists(select 1 from call_execution_attempts where operation_id=o.id) on conflict do nothing`,
-    [id, callId, `inbound_fallback_${type}`, h["event-uuid"] ?? null, { operationId: id, headers: h }]
+    `with operation as (
+      select o.call_id,o.target_uuid,o.request->>'recordingPath' as path from call_operations o
+      where o.id=$1 and o.call_id=$2::uuid and o.target_uuid=$2::uuid and o.request->>'inboundFallback'='true'
+      and o.command_kind=case when $6::text is null then 'play_audio' else 'record_voicemail' end
+      and exists(select 1 from call_execution_attempts where operation_id=o.id)
+    ), attached as (
+      update calls c set call_recording_path=o.path,call_recording_status='recording',updated_at=now()
+      from operation o where c.id=o.call_id and c.call_recording_path is null and o.path is not null
+      and c.call_recording_status in ('pending','disabled')
+      and $6='recorded' and $3='inbound_fallback_completed'
+    )
+    insert into call_events(call_id,event_type,freeswitch_event_name,freeswitch_event_uuid,customer_leg_uuid,raw_json)
+    select call_id,$3,'CUSTOM',$4,target_uuid,$5 from operation on conflict do nothing`,
+    [
+      id,
+      callId,
+      `inbound_fallback_${type}`,
+      h["event-uuid"] ?? null,
+      { operationId: id, headers: h, ...(outcome && { outcome }) },
+      outcome
+    ]
   );
   return true;
 }
@@ -355,22 +412,39 @@ export async function resolveInboundFallback(
     };
   }
   const events = (
-    await db.query(`select event_type from call_events where call_id=$1 and raw_json->>'operationId'=$2`, [
-      op.call_id,
-      op.id
-    ])
-  ).rows.map((r) => r.event_type);
+    await db.query(
+      `select event_type,raw_json->>'outcome' as outcome from call_events where call_id=$1 and raw_json->>'operationId'=$2`,
+      [op.call_id, op.id]
+    )
+  ).rows;
   const ended = (
     await db.query(
       `select 1 from call_legs where call_id=$1::uuid and freeswitch_uuid=$1::text and ended_at is not null`,
       [op.call_id]
     )
   ).rowCount;
+  if (op.command_kind === "record_voicemail") {
+    const finished = events.find(
+      (e) => e.outcome && ["inbound_fallback_completed", "inbound_fallback_failed"].includes(e.event_type)
+    );
+    let outcome = finished?.outcome;
+    if (!outcome && (ended || events.some((e) => e.event_type === "inbound_fallback_completed"))) {
+      if (await recoverInboundVoicemailFile(db, op)) outcome = "recorded";
+    }
+    outcome ??= !String(job.body).trim().startsWith("+OK") ? "failed" : ended ? "interrupted" : null;
+    if (!outcome) return null;
+    return {
+      state:
+        outcome === "recorded" || outcome === "no_message" ? ("succeeded" as const) : ("failed" as const),
+      result: { outcome },
+      evidence: `fixed voicemail job finished; ${outcome}`
+    };
+  }
   let outcome: string | null = null;
   if (op.command_kind === "hangup" && ended) outcome = "completed";
   else if (!String(job.body).trim().startsWith("+OK")) outcome = "failed";
-  else if (events.includes("inbound_fallback_completed")) outcome = "completed";
-  else if (events.includes("inbound_fallback_failed")) outcome = "failed";
+  else if (events.some((e) => e.event_type === "inbound_fallback_completed")) outcome = "completed";
+  else if (events.some((e) => e.event_type === "inbound_fallback_failed")) outcome = "failed";
   else if (ended) outcome = "interrupted";
   if (!outcome) return null;
   return {
@@ -384,7 +458,8 @@ export function inboundFallbackExecutor(
   pool: pg.Pool,
   executor: CallExecutor,
   esl: { host: string; port: number; password: string },
-  forwarding?: ForwardingConfig
+  forwarding?: ForwardingConfig,
+  recordingDir?: string
 ) {
   const absent = async (uuid: string) =>
     (
@@ -402,6 +477,8 @@ export function inboundFallbackExecutor(
     ...esl,
     buildCommand: inboundFallbackCommand,
     async validate(op, a) {
+      if (op.command_kind === "record_voicemail")
+        await mkdir(dirname(voicemailPath(op)), { recursive: true });
       if (
         op.command_kind === "forward_external" &&
         (
@@ -435,7 +512,7 @@ export function inboundFallbackExecutor(
         try {
           await settleUnstartedForwarding(pool, callId);
           await reconcileCoordinatedCallCleanup(pool, callId);
-          const op = await advanceInboundFallback(pool, callId, undefined, forwarding);
+          const op = await advanceInboundFallback(pool, callId, undefined, forwarding, recordingDir);
           if (op) {
             const result = await executor.run(
               op.id,

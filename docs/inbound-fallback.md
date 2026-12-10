@@ -29,6 +29,14 @@ leg. Its failure takes the next saved action; a connected conversation does not
 enter failure playback. Missing policy or exhausted capacity records a never-sent
 failure and takes that same bounded continuation.
 
+The final `voicemail` action enqueues `record_voicemail` with the original call ID,
+an immutable output path and a deadline bounded by both step and flow. It answers
+the retained caller if necessary and plays a beep. A preceding `play_audio` action
+can supply a campaign greeting. The message becomes a call recording only when
+FreeSWITCH closes a capture of at least one second and publishes the canonical WAV.
+The same fixed job and native effect identify the step. The worker never starts an
+external leg or retries the capture on replay.
+
 ## Native execution and evidence
 
 `inboundFallbackExecutor(pool, executor, esl)` exposes `tick(callId)` and a bounded

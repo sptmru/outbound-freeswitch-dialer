@@ -14,8 +14,8 @@ navigation lock. No admission, media, provider or deployment bootstrap is added.
 1. Create a **Queue**, choose its campaign, waiting audio, deadlines, maximum waiting
    calls and overflow policy. A queue's campaign is immutable after creation.
 2. Create **Flows** with one to three ordered actions: play audio, forward externally,
-   or hang up. There can be at most two audio actions and one forward action;
-   hangup must be last and step bounds must fit the total timeout. The preview shows
+   record voicemail, or hang up. There can be at most two playback actions and one
+   forward action. **Voicemail** and **Hang up** must be last. Step bounds must fit the total timeout. The preview shows
    the ordered continuation; audio preview uses the existing scoped media ticket.
    Forwarding continues only on busy/no-answer/failure. Exhaustion ends the call.
 3. Edit the queue to assign explicit no-answer and optional overflow flow versions.
@@ -27,6 +27,15 @@ navigation lock. No admission, media, provider or deployment bootstrap is added.
 5. Use **Reload saved configuration** to inspect current application status. It
    discards the current draft. An edit conflict preserves the draft until this
    explicit reload; review and edit the latest saved revision before resubmitting.
+
+To collect voicemail after a queue timeout, add **Voicemail** as the final action and
+assign that flow version under the queue's **No-answer flow**. Add **Play audio**
+before **Voicemail** to play a custom greeting from the inbound audio library.
+The voicemail step answers if necessary, plays a beep, then records until the caller
+hangs up or the step times out. Set the step timeout between 5,000 and 120,000 ms.
+Messages shorter than one second are discarded. Administrators can open the
+**Voicemail** entry in **Call History** to play the message when it finishes processing.
+The explicit flow collects voicemail even when ordinary campaign call recording is off.
 
 In **Queues → Offer calls to**, **Selected campaign** offers calls to ready agents
 who have the queue's campaign selected. **All available agents** also includes ready

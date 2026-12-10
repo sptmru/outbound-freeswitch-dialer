@@ -243,6 +243,7 @@ export interface InboundQueueConfiguration {
 export type InboundFlowAction =
   | { type: "play_audio"; recordingId: string; timeoutMs: number }
   | { type: "forward_external"; target: string; timeoutMs: number }
+  | { type: "voicemail"; timeoutMs: number }
   | { type: "hangup" };
 export interface InboundFlowDefinition {
   flowTimeoutMs: number;

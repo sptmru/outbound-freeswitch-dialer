@@ -29,7 +29,13 @@ export function CallJourneyView({ detail }: { detail: CallDetailResponse }) {
         </div>
         <div>
           <dt>Flow outcome</dt>
-          <dd>{context.flowOutcome ?? "Not recorded"}</dd>
+          <dd>
+            {context.flowOutcome === "recorded"
+              ? "Voicemail recorded"
+              : context.flowOutcome === "no_message"
+                ? "No voicemail left"
+                : (context.flowOutcome ?? "Not recorded")}
+          </dd>
         </div>
         <div>
           <dt>Terminal reason</dt>
@@ -98,7 +104,8 @@ export function CallJourneyView({ detail }: { detail: CallDetailResponse }) {
           <ul>
             {journey.steps.items.map((s) => (
               <li key={s.id}>
-                Step {s.step ?? "?"} · {s.action} · {s.state} · {s.outcome ?? "unresolved"}
+                Step {s.step ?? "?"} · {s.action === "record_voicemail" ? "Voicemail" : s.action} · {s.state}{" "}
+                · {s.outcome ?? "unresolved"}
                 {s.reason ? ` · ${s.reason}` : ""}
               </li>
             ))}

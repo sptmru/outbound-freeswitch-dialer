@@ -50,6 +50,7 @@ const actionSchema = z.discriminatedUnion("type", [
       timeoutMs: z.number().int().min(5000).max(30000)
     })
     .strict(),
+  z.object({ type: z.literal("voicemail"), timeoutMs: z.number().int().min(5000).max(120000) }).strict(),
   z.object({ type: z.literal("hangup") }).strict()
 ]);
 
@@ -64,14 +65,14 @@ export const inboundFlowVersionSchema = z
     let plays = 0;
     let forwards = 0;
     value.actions.forEach((action, index) => {
-      if (action.type === "hangup") {
-        if (index !== value.actions.length - 1)
-          ctx.addIssue({ code: "custom", message: "Hangup must be last" });
-      } else {
-        total += action.timeoutMs;
-        if (action.type === "play_audio") plays++;
-        else forwards++;
-      }
+      if ((action.type === "hangup" || action.type === "voicemail") && index !== value.actions.length - 1)
+        ctx.addIssue({
+          code: "custom",
+          message: action.type === "voicemail" ? "Voicemail must be last" : "Hangup must be last"
+        });
+      if (action.type !== "hangup") total += action.timeoutMs;
+      if (action.type === "play_audio") plays++;
+      if (action.type === "forward_external") forwards++;
     });
     if (plays > 2 || forwards > 1 || total > value.flowTimeoutMs) {
       ctx.addIssue({ code: "custom", message: "Flow exceeds action or duration budget" });

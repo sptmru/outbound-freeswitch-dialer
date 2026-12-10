@@ -38,6 +38,8 @@ export function flowError(definition: InboundFlowDefinition): string | null {
   const a = definition.actions;
   if (!a.length || a.length > 3) return "Choose one to three steps.";
   if (a.some((v, i) => v.type === "hangup" && i !== a.length - 1)) return "Hangup must be the last step.";
+  if (a.some((v, i) => v.type === "voicemail" && i !== a.length - 1))
+    return "Voicemail must be the last step.";
   if (
     a.filter((v) => v.type === "play_audio").length > 2 ||
     a.filter((v) => v.type === "forward_external").length > 1
@@ -51,6 +53,15 @@ export function flowError(definition: InboundFlowDefinition): string | null {
     return "Step timeouts exceed the total flow timeout.";
   return null;
 }
+const actionDefaults = {
+  hangup: { type: "hangup" },
+  play_audio: { type: "play_audio", recordingId: "", timeoutMs: 10000 },
+  forward_external: { type: "forward_external", target: "", timeoutMs: 20000 },
+  voicemail: { type: "voicemail", timeoutMs: 60000 }
+} satisfies Record<
+  InboundFlowDefinition["actions"][number]["type"],
+  InboundFlowDefinition["actions"][number]
+>;
 function errorMessage(error: unknown) {
   if (error instanceof ApiError) {
     const issues = (error.body as { issues?: Array<{ message: string }> })?.issues;
@@ -648,16 +659,13 @@ function InboundEditor({
                               onChange={(e) =>
                                 setAction(
                                   index,
-                                  e.target.value === "hangup"
-                                    ? { type: "hangup" }
-                                    : e.target.value === "play_audio"
-                                      ? { type: "play_audio", recordingId: "", timeoutMs: 10000 }
-                                      : { type: "forward_external", target: "", timeoutMs: 20000 }
+                                  actionDefaults[e.target.value as keyof typeof actionDefaults]
                                 )
                               }
                             >
                               <option value="play_audio">Play audio</option>
                               <option value="forward_external">Forward externally</option>
+                              <option value="voicemail">Voicemail</option>
                               <option value="hangup">Hang up</option>
                             </select>
                           </Field>
@@ -686,7 +694,13 @@ function InboundEditor({
                                 required
                                 type="number"
                                 min={action.type === "play_audio" ? 1000 : 5000}
-                                max={action.type === "play_audio" ? 60000 : 30000}
+                                max={
+                                  action.type === "voicemail"
+                                    ? 120000
+                                    : action.type === "play_audio"
+                                      ? 60000
+                                      : 30000
+                                }
                                 value={action.timeoutMs}
                                 onChange={(e) =>
                                   setAction(index, { ...action, timeoutMs: Number(e.target.value) })
@@ -710,6 +724,12 @@ function InboundEditor({
                           </button>
                         </fieldset>
                       ))}
+                      {flow.definition.actions.some((v) => v.type === "voicemail") && (
+                        <p>
+                          Voicemail plays a beep and records the caller. Add Play audio before it for a
+                          greeting.
+                        </p>
+                      )}
                       <button
                         type="button"
                         disabled={flow.definition.actions.length >= 3}
@@ -733,7 +753,9 @@ function InboundEditor({
                               ? "Hang up"
                               : v.type === "forward_external"
                                 ? `Forward to ${v.target || "…"}`
-                                : `Play ${recordings.find((r) => r.id === v.recordingId)?.name ?? "…"}`
+                                : v.type === "voicemail"
+                                  ? "Voicemail"
+                                  : `Play ${recordings.find((r) => r.id === v.recordingId)?.name ?? "…"}`
                           )
                           .join(" → ")}
                         . Forwarding continues only on busy, no-answer or failure. Exhaustion hangs up.

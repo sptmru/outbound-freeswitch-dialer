@@ -417,6 +417,78 @@ test(
   }
 );
 test(
+  "F03 voicemail attaches an exact message after caller hangup even with call recording disabled",
+  options,
+  async () => {
+    const f = await fixture();
+    try {
+      const original = await flow(f);
+      const versionId = (
+        await f.pool.query(
+          `insert into inbound_flow_versions(flow_id,campaign_id,version,flow_timeout_ms,actions,audio_snapshot)
+         values($1,$2,2,10000,'[{"type":"voicemail","timeoutMs":10000}]','[]') returning id`,
+          [original.flow_id, f.campaign]
+        )
+      ).rows[0].id;
+      const id = await queued(f, {
+        arrivedUs: Date.now() * 1000 - 59000000,
+        routeData: Buffer.from(
+          JSON.stringify({
+            queue_timeout_ms: 60000,
+            max_waiting_calls: 40,
+            no_answer_flow_version_id: versionId
+          })
+        ).toString("base64url")
+      });
+      await due(f, id);
+      const op = (await advanceInboundFallback(f.pool, id))!;
+      assert.equal(op.command_kind, "record_voicemail");
+      assert.equal((await advanceInboundFallback(f.pool, id))!.id, op.id);
+      assert.equal(
+        (await f.pool.query("select count(*)::int n from call_legs where call_id=$1", [id])).rows[0].n,
+        1
+      );
+      await f.pool.query(
+        "insert into call_execution_attempts(operation_id,owner_id,backend_pid,replica,seat) values($1,$2,pg_backend_pid(),0,0)",
+        [op.id, randomUUID()]
+      );
+      await persistInboundFallbackJob(f.pool, { jobUuid: op.command_uuid, body: "+OK", headers: {} });
+      assert.equal(await resolveInboundFallback(op, f.pool), null);
+      await f.end(id);
+      const event = {
+        "event-name": "CUSTOM",
+        "event-subclass": "outbound_dialer::inbound_fallback_completed",
+        "outbound-dialer-call-id": id,
+        "outbound-dialer-operation-id": op.id,
+        "outbound-dialer-voicemail-outcome": "recorded",
+        "event-uuid": randomUUID()
+      };
+      const recording = async () =>
+        (
+          await f.pool.query(
+            "select call_recording_enabled,call_recording_path,call_recording_status from calls where id=$1",
+            [id]
+          )
+        ).rows[0];
+      await persistInboundFallbackEvent(f.pool, { ...event, "unique-id": randomUUID() });
+      assert.equal((await recording()).call_recording_path, null);
+      await persistInboundFallbackEvent(f.pool, { ...event, "unique-id": id });
+      await persistInboundFallbackEvent(f.pool, { ...event, "unique-id": id });
+      assert.deepEqual(await recording(), {
+        call_recording_enabled: false,
+        call_recording_path: op.request.recordingPath,
+        call_recording_status: "recording"
+      });
+      assert.equal((await resolveInboundFallback(op, f.pool))!.result.outcome, "recorded");
+      await settle(f, op);
+      assert.equal(await advanceInboundFallback(f.pool, id), null);
+    } finally {
+      await f.cleanup();
+    }
+  }
+);
+
+test(
   "F03.2/F03.3 DB: ACK is not playback completion, exact events, interrupted and terminal replay",
   options,
   async () => {

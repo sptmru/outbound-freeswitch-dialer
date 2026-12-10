@@ -25,6 +25,7 @@ export interface CommandIntent {
     | "bridge"
     | "rebridge"
     | "play_audio"
+    | "record_voicemail"
     | "hangup"
     | "release_agent"
     | "forward_external"

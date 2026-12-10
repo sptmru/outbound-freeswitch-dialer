@@ -290,7 +290,7 @@ export async function readInboundMetrics(client: pg.PoolClient) {
     ), recent_flow as (
       select o.command_kind, case
         when o.state='canceled' then 'canceled'
-        when o.result->>'outcome' in ('completed','failed','interrupted','connected') then o.result->>'outcome'
+        when o.result->>'outcome' in ('completed','failed','interrupted','connected','recorded','no_message') then o.result->>'outcome'
         when o.state='failed' then 'failed'
         else 'other' end as outcome
       from call_operations o
@@ -356,8 +356,17 @@ export function publishInboundMetrics(rows: Awaited<ReturnType<typeof readInboun
     connections.set({ outcome }, value("connection", outcome));
   for (const outcome of ["completed", "declined", "expired", "canceled", "failed"])
     transfers.set({ outcome }, value("transfer", outcome));
-  for (const action of ["play_audio", "hangup", "forward_external"])
-    for (const outcome of ["completed", "failed", "interrupted", "connected", "canceled", "other"])
+  for (const action of ["play_audio", "hangup", "forward_external", "record_voicemail"])
+    for (const outcome of [
+      "completed",
+      "failed",
+      "interrupted",
+      "connected",
+      "recorded",
+      "no_message",
+      "canceled",
+      "other"
+    ])
       flow.set({ action, outcome }, value("flow", action, outcome));
   autoDeferred.set(value("auto"));
   for (const record of ["operation", "slot", "capacity"])

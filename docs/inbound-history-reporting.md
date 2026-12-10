@@ -20,6 +20,9 @@ correction timestamp. Unknown evidence remains null. Queue wait ends at the
 persisted queue exit, never at PSTN answer. A fallback exit is `timeout`; a later
 successful playback or external connection is a separate flow outcome. Offer
 Ignore, expiry, manual dismissal and transfer decline do not classify the customer.
+Voicemail reports `recorded` or `no_message` when FreeSWITCH confirms the result.
+Admin history shows a **Voicemail** entry for a recorded message and plays its audio
+after recording finalization, using the existing recording ticket.
 
 `GET /admin/calls/:callId` adds `journey`, with separately counted participant,
 offer, transfer and fallback-operation pages. Each page includes the first 200

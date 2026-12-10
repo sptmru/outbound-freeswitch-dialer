@@ -508,6 +508,7 @@ export function HistoryView({
                 <b className={`outcome-badge outcome-${call.outcome ?? call.state}`}>
                   {formatCallLifecycleStatus(call.state, call.outcome)}
                 </b>
+                {call.context?.flowOutcome === "recorded" && <small>Voicemail</small>}
                 {call.avmdReviewStatus && (
                   <small className={`avmd-review-badge ${call.avmdReviewStatus}`}>
                     {formatAvmdReviewStatus(call.avmdReviewStatus)}
@@ -595,7 +596,15 @@ export function HistoryView({
                     </div>
                     <CallJourneyView detail={detail} />
                     {detail.call.recordingAvailable && (
-                      <CallRecordingPlayer callId={detail.call.id} leadName={detail.call.leadName} />
+                      <CallRecordingPlayer
+                        callId={detail.call.id}
+                        leadName={detail.call.leadName}
+                        title={
+                          detail.journey?.steps.items.some((step) => step.action === "record_voicemail")
+                            ? "Voicemail"
+                            : undefined
+                        }
+                      />
                     )}
                     <AvmdReviewCard
                       detail={detail}

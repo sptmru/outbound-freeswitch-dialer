@@ -321,6 +321,8 @@ for (const mode of ["fresh", "upgrade"] as const) {
           [],
           [{ type: "loop" }],
           [{ type: "hangup" }, { type: "hangup" }],
+          [{ type: "voicemail", timeoutMs: 5000 }, { type: "hangup" }],
+          [{ type: "voicemail", timeoutMs: 4999 }],
           [actions[1], actions[1]],
           [actions[0], actions[0], actions[0]],
           [{ ...actions[0], timeoutMs: 999 }],
@@ -339,6 +341,9 @@ for (const mode of ["fresh", "upgrade"] as const) {
         await rejectsCode(saveVersion(1, [{ type: "hangup" }]), "23505");
         const v2 = (await saveVersion(2, [{ type: "hangup" }], 1000)).rows[0];
         assert.notEqual(v1.id, v2.id);
+        const voicemail = { type: "voicemail", timeoutMs: 5000 };
+        const v3 = (await saveVersion(3, [actions[0], voicemail], 35000)).rows[0];
+        assert.deepEqual(v3.actions, [actions[0], voicemail]);
         await rejectsCode(
           pool.query('update inbound_flow_versions set actions=\'[{"type":"hangup"}]\' where id=$1', [v1.id]),
           "23514"

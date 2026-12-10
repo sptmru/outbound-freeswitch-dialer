@@ -100,3 +100,20 @@ test("F01.1–F01.2 flow validation keeps finite failure continuations and rejec
   const saved = inboundFlowVersionSchema.parse({ actions: [forward()] });
   assert.equal(saved.actions[0].type === "forward_external" && saved.actions[0].target, "+14155550100");
 });
+
+test("Voicemail is a bounded terminal step and can follow a greeting or a failed forward", () => {
+  const voicemail = { type: "voicemail", timeoutMs: 20000 };
+  assert.ok(inboundFlowVersionSchema.safeParse({ actions: [audio(), forward(), voicemail] }).success);
+  for (const actions of [
+    [voicemail, { type: "hangup" }],
+    [voicemail, voicemail],
+    [{ ...voicemail, timeoutMs: 4999 }],
+    [{ ...voicemail, timeoutMs: 120001 }],
+    [{ ...voicemail, recordingPath: "/tmp/example.wav" }]
+  ])
+    assert.equal(inboundFlowVersionSchema.safeParse({ actions }).success, false);
+  assert.equal(
+    inboundFlowVersionSchema.safeParse({ actions: [voicemail], flowTimeoutMs: 19999 }).success,
+    false
+  );
+});

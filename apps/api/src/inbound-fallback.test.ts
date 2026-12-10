@@ -39,6 +39,21 @@ test("F03 U: fixed retained leg, bounded deadline and safe immutable audio path"
     assert.throws(() => inboundFallbackCommand({ ...op, request: { ...op.request, deadlineEpoch } }));
   assert.throws(() => inboundFallbackCommand({ ...op, target_uuid: randomUUID() }));
   assert.equal(inboundFallbackCommand({ ...op, command_kind: "hangup" }), `uuid_kill ${id} NORMAL_CLEARING`);
+  const voicemail: DurableCommand = {
+    ...op,
+    command_kind: "record_voicemail",
+    request: { ...op.request, recordingPath: `/calls/${id}.wav` }
+  };
+  assert.equal(
+    inboundFallbackCommand(voicemail),
+    `uuid_transfer ${id} inbound_voicemail:${op.id}:1794839000:/calls/${id}.wav XML inbound-fallback`
+  );
+  assert.throws(() =>
+    inboundFallbackCommand({
+      ...voicemail,
+      request: { ...voicemail.request, recordingPath: `/calls/${randomUUID()}.wav` }
+    })
+  );
 });
 
 test("F04 U: fixed caller identity, strict saved target, bounded command framing", async () => {

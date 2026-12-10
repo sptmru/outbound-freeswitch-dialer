@@ -21,7 +21,7 @@ export function lifecycleRecoveryRuntime(
   executor: CallExecutor,
   socket: string,
   endpoint: { host: string; port: number; password: string },
-  forwarding?: ForwardingConfig,
+  forwarding?: ForwardingConfig & Partial<Pick<AppConfig, "CALL_RECORDINGS_STORAGE_DIR">>,
   additionalWorkers?: Pick<LifecycleRecoveryWorkers, "outbound" | "supervisor">,
   startCapture?: (callId: string) => void
 ) {
@@ -40,7 +40,13 @@ export function lifecycleRecoveryRuntime(
       ingress: createInboundQueueCoordinator(pool, socket, command, executor, esl, undefined, startCapture),
       connection: inboundConnectionExecutor(pool, executor, esl),
       transfer: transferConnectionExecutor(pool, executor, esl),
-      fallback: inboundFallbackExecutor(pool, executor, esl, forwarding),
+      fallback: inboundFallbackExecutor(
+        pool,
+        executor,
+        esl,
+        forwarding,
+        forwarding?.CALL_RECORDINGS_STORAGE_DIR
+      ),
       control: nativeCallControlExecutor(pool, executor, esl),
       cleanup: recoveryCleanupExecutor(pool, executor, esl, command)
     },

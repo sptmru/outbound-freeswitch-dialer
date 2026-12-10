@@ -1121,9 +1121,8 @@ export async function getCallDetail(pool: pg.Pool, callId: string): Promise<Call
   const lastReasonCode = [...events.rows].reverse().find((event) => event.reason_code)?.reason_code ?? null;
   const hangupCause = findHangupCause(events.rows);
   const timelineTotal = Number(events.rows[0]?.total_count ?? events.rows.length);
-  const recordingStatus: CallDetailResponse["call"]["recordingStatus"] = !row.call_recording_enabled
-    ? "disabled"
-    : (row.call_recording_status ?? "pending");
+  const recordingStatus: CallDetailResponse["call"]["recordingStatus"] =
+    row.call_recording_status ?? (row.call_recording_enabled ? "pending" : "disabled");
 
   return {
     journey,

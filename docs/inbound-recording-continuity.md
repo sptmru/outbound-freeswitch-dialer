@@ -15,6 +15,11 @@ imports do not change an existing call's policy.
   external destination. Queue waiting, including answered waiting, and fallback
   prompts play before recording starts. The customer SIP answer and agent
   connection are recorded as independent timestamps.
+- The terminal **Voicemail** action records the retained customer leg after its
+  beep, independently of campaign call recording. It publishes the same canonical
+  WAV only after the recorder closes and the message reaches one second.
+  Finalization, admin playback, export and retention use the existing call recording
+  path. A voicemail does not create an agent connection.
 - Recording dispatch follows committed lifecycle evidence, including the specialized
   inbound, coordinated outbound and transfer handlers. It validates the concrete
   UUID against the live `customer` row in `call_legs`; agent, supervisor, external,
