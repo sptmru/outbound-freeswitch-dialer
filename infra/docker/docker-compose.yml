@@ -169,6 +169,7 @@ services:
       args:
         VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api}
         VITE_SIP_DIAGNOSTICS: ${VITE_SIP_DIAGNOSTICS:-false}
+        VITE_AGENT_ACCENT_CONVERSION: ${VITE_AGENT_ACCENT_CONVERSION:-false}
     restart: unless-stopped
     pids_limit: 128
     logging: *default-logging
@@ -227,6 +228,7 @@ services:
       FREESWITCH_WS_UPSTREAM_TLS_VERIFY: ${FREESWITCH_WS_UPSTREAM_TLS_VERIFY:-on}
       FREESWITCH_WS_UPSTREAM_TLS_SERVER_NAME: ${FREESWITCH_WS_UPSTREAM_TLS_SERVER_NAME:-${LETSENCRYPT_DOMAIN}}
       PROXY_MAX_REQUEST_BODY_SIZE: ${PROXY_MAX_REQUEST_BODY_SIZE:-70m}
+      VITE_AGENT_ACCENT_CONVERSION: ${VITE_AGENT_ACCENT_CONVERSION:-false}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:

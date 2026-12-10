@@ -9,6 +9,7 @@ import { serviceInviteIdentity, serviceInviteMatches } from "./service-invites";
 import type { DeskSessionSnapshot } from "./types";
 import { useEffect, useRef, useState } from "react";
 import { Invitation, Registerer, RegistererState, SessionState, UserAgent, Web } from "sip.js";
+import { startAgentAccentConversion } from "./agent-accent-conversion";
 import {
   serviceInviteTiming,
   type AcceptCallOfferResponse,
@@ -75,6 +76,7 @@ export interface AudioSetupRuntime {
 }
 
 export interface SoftphoneRuntime extends SoftphoneCoreRuntime {
+  accentConversionFallback?: boolean;
   getPreparedInboundLeg?: (offerId: string) => string | undefined;
   activatePreparedInbound?: (response: AcceptCallOfferResponse) => Promise<void>;
   deskSession?: DeskSessionSnapshot | null;
@@ -216,6 +218,8 @@ export function useSoftphoneRegistration(
     }
   }, [deskControl?.occupied]);
   const invitationRef = useRef<Invitation | null>(null);
+  const activeAccent = useRef<{ invitation: Invitation; stop: () => void } | null>(null);
+  const [accentConversionFallback, setAccentConversionFallback] = useState(false);
   const warmInboundRef = useRef<{
     invitation: Invitation;
     identity: ServiceInviteRequest;
@@ -318,6 +322,7 @@ export function useSoftphoneRegistration(
     const warm = warmInboundRef.current;
     if (!warm || (invitation && invitation !== warm.invitation)) return;
     warmInboundRef.current = null;
+    stopAccentConversion(warm.invitation);
     warm.silentTrack.stop();
     warm.microphone?.getTracks().forEach((track) => track.stop());
     void warm.context.close().catch(() => {});
@@ -369,7 +374,7 @@ export function useSoftphoneRegistration(
         error: null
       }));
       void attachRemoteAudio(warm.invitation, ownsMedia);
-      startBrowserMediaTelemetry(warm.invitation);
+      startCallAudio(warm.invitation);
     } catch (error) {
       releaseWarmInbound(warm.invitation);
       if (invitationRef.current === warm.invitation) invitationRef.current = null;
@@ -569,6 +574,7 @@ export function useSoftphoneRegistration(
       return;
     }
     await stopInvitation(invitation);
+    stopAccentConversion(invitation);
     invitationRef.current = null;
     clearRemoteAudio();
     setRuntime((current) => toCallIdleRuntime(current, "Ready for calls"));
@@ -980,9 +986,10 @@ export function useSoftphoneRegistration(
                     incomingCallLabel
                   }));
                   void attachRemoteAudio(invitation, ownsInvitation);
-                  startBrowserMediaTelemetry(invitation);
+                  startCallAudio(invitation);
                 }
                 if (state === SessionState.Terminated) {
+                  stopAccentConversion(invitation);
                   if (recoveryInvitation === invitation) {
                     dialogRecovery?.stop();
                     dialogRecovery = null;
@@ -1042,6 +1049,7 @@ export function useSoftphoneRegistration(
                   void invitation.reject().catch(() => undefined);
                   return;
                 }
+                stopAccentConversion(invitation);
                 invitationRef.current = null;
                 void stopInvitation(invitation);
                 clearRemoteAudio();
@@ -1250,6 +1258,7 @@ export function useSoftphoneRegistration(
         registrationGenerationRef.current += 1;
       }
       clearRegistrationTimer();
+      stopAccentConversion();
       finalizeBrowserMediaTelemetry();
       if (invitationRef.current && invitationRef.current !== warmInboundRef.current?.invitation)
         void stopInvitation(invitationRef.current);
@@ -1268,6 +1277,7 @@ export function useSoftphoneRegistration(
 
   return {
     ...runtime,
+    accentConversionFallback,
     activatePreparedInbound,
     getPreparedInboundLeg,
     ...(deskControl ? { deskSession } : {}),
@@ -1353,10 +1363,40 @@ export function useSoftphoneRegistration(
     remoteAudioRef.current = null;
   }
 
-  function startBrowserMediaTelemetry(invitation: Invitation) {
+  function startCallAudio(invitation: Invitation) {
+    const peerConnection = getPeerConnection(invitation);
+    const sender =
+      import.meta.env.VITE_AGENT_ACCENT_CONVERSION === "true"
+        ? peerConnection?.getSenders().find((item) => item.track?.kind === "audio")
+        : undefined;
+    const microphone = sender?.track ?? undefined;
+    if (sender && microphone && activeAccent.current?.invitation !== invitation) {
+      stopAccentConversion();
+      activeAccent.current = {
+        invitation,
+        stop: startAgentAccentConversion(sender, microphone, () => {
+          if (invitationRef.current === invitation) setAccentConversionFallback(true);
+        })
+      };
+    }
+    startBrowserMediaTelemetry(invitation, peerConnection, microphone);
+  }
+
+  function stopAccentConversion(invitation?: Invitation) {
+    const active = activeAccent.current;
+    if (!active || (invitation && active.invitation !== invitation)) return;
+    activeAccent.current = null;
+    active.stop();
+    setAccentConversionFallback(false);
+  }
+
+  function startBrowserMediaTelemetry(
+    invitation: Invitation,
+    peerConnection: RTCPeerConnection | null,
+    microphone?: MediaStreamTrack
+  ) {
     finalizeBrowserMediaTelemetry();
     const callId = invitation.request.getHeader("X-Outbound-Dialer-Call-ID");
-    const peerConnection = getPeerConnection(invitation);
     if (!callId || !uuidPattern.test(callId) || !peerConnection) {
       return;
     }
@@ -1364,7 +1404,7 @@ export function useSoftphoneRegistration(
     const active: ActiveBrowserMediaTelemetry = {
       callId,
       legUuid: invitation.request.getHeader("X-Outbound-Dialer-Leg-ID") || undefined,
-      collector: new BrowserMediaTelemetryCollector(peerConnection),
+      collector: new BrowserMediaTelemetryCollector(peerConnection, microphone),
       intervalId: 0,
       sampling: false
     };

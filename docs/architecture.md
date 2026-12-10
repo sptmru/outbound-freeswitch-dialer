@@ -46,6 +46,7 @@ Only nginx is intended as the public HTTP entrypoint. Grafana is routed by hostn
 - React/Vite agent and administrator UI.
 - SIP.js agent softphone registration over WSS, started only on Agent Desk. A separate admin supervisor softphone exists only on **Live calls**; listen-only answers use receive-only audio constraints and microphone capture begins only for whisper/join.
 - Agent Desk keeps audio-device and microphone-processing preferences in browser storage. The selected input is passed into SIP.js capture constraints, the selected output is applied with the browser `setSinkId` capability when available, and the readiness check analyzes a short local microphone sample plus ICE candidate gathering without persisting raw audio.
+- The [Agent Desk accent conversion pilot](environment-configuration.md#agent-desk-accent-conversion-pilot) applies Krisp to the microphone track in the browser once the call has that track attached. The browser switches the existing WebRTC sender to processed audio when the filter is ready and returns to the ordinary microphone when the filter fails. Prepared inbound calls start with the microphone only after offer acceptance. Client-owned softphones would perform this processing in their own media pipeline.
 - Credentialed REST calls and `EventSource` subscription to `/agent/events`.
 - Periodic HTTP refresh remains as fallback because SSE carries invalidation hints, not full state.
 - No browser persistence of the session JWT and no JWT-bearing audio URLs.

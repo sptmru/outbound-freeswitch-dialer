@@ -5,6 +5,8 @@ import type { PublicUser } from "./types";
 const mocks = vi.hoisted(() => ({
   fetchProvisioning: vi.fn(),
   authorizeInvite: vi.fn(),
+  activateInboundMedia: vi.fn(),
+  startAccentConversion: vi.fn(),
   createHandler: vi.fn(),
   closeHandler: vi.fn(),
   coldHandler: vi.fn(),
@@ -29,10 +31,16 @@ const mocks = vi.hoisted(() => ({
 vi.mock("./api", () => ({
   fetchSoftphoneProvisioning: mocks.fetchProvisioning,
   authorizeServiceInvite: mocks.authorizeInvite,
+  activateInboundMedia: mocks.activateInboundMedia,
+  prepareInboundMedia: async () => ({ ok: true }),
   createDeskSession: mocks.createDesk,
   updateDeskSession: mocks.updateDesk,
   leaveDeskSession: mocks.leaveDesk,
   submitBrowserMediaTelemetry: mocks.submitTelemetry
+}));
+
+vi.mock("./agent-accent-conversion", () => ({
+  startAgentAccentConversion: mocks.startAccentConversion
 }));
 
 vi.mock("./browser-media", () => ({
@@ -145,6 +153,7 @@ describe("softphone registration lifecycle", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   });
 
@@ -353,6 +362,91 @@ describe("softphone registration lifecycle", () => {
     unmount();
     expect(mocks.closeHandler).toHaveBeenCalledTimes(1);
   });
+
+  it("starts accent conversion with the real microphone only after warm inbound activation", async () => {
+    vi.stubEnv("VITE_AGENT_ACCENT_CONVERSION", "true");
+    const warm = serviceInvitation();
+    warm.headers["X-Outbound-Dialer-Invite-Kind"] = "inbound_prepare";
+    const offerId = warm.headers["X-Outbound-Dialer-Operation-ID"];
+    const callId = warm.headers["X-Outbound-Dialer-Call-ID"];
+    const legUuid = warm.headers["X-Outbound-Dialer-Leg-ID"];
+    const silentTrack = { kind: "audio", stop: vi.fn() };
+    const microphone = { kind: "audio", stop: vi.fn() };
+    const sender = {
+      track: silentTrack,
+      replaceTrack: vi.fn(async (track) => {
+        sender.track = track;
+      })
+    };
+    Object.assign(warm.invitation, {
+      sessionDescriptionHandler: {
+        peerConnection: { getSenders: () => [sender], getReceivers: () => [] }
+      }
+    });
+    vi.stubGlobal(
+      "AudioContext",
+      class {
+        createMediaStreamDestination = () => ({ stream: { getAudioTracks: () => [silentTrack] } });
+        createConstantSource = () => ({ offset: { value: 1 }, connect: vi.fn(), start: vi.fn() });
+        resume = async () => undefined;
+        close = async () => undefined;
+      }
+    );
+    vi.stubGlobal("MediaStream", class {});
+    const playback = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    mocks.submitTelemetry.mockResolvedValue(undefined);
+    mocks.authorizeInvite.mockImplementationOnce(async (input) => ({ authorized: true, ...input }));
+    const activation = deferred<{ ok: boolean }>();
+    mocks.activateInboundMedia.mockReturnValueOnce(activation.promise);
+    const stop = vi.fn();
+    mocks.startAccentConversion.mockReturnValueOnce(stop);
+    const { result, unmount } = await nativePhone({
+      pendingInbound: { callId, deadlineAt: new Date(Date.now() + 30000).toISOString() },
+      prepareInboundOfferId: offerId
+    });
+
+    await act(async () => mocks.userAgents[0].options.delegate?.onInvite?.(warm.invitation as never));
+    act(() => warm.emit("Established"));
+    expect(warm.invitation.accept).toHaveBeenCalledOnce();
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledOnce();
+    expect(mocks.startAccentConversion).not.toHaveBeenCalled();
+
+    setGetUserMedia(
+      async () =>
+        ({
+          getAudioTracks: () => [microphone],
+          getTracks: () => [microphone]
+        }) as unknown as MediaStream
+    );
+    let active!: Promise<void>;
+    await act(async () => {
+      active = result.current.activatePreparedInbound!({
+        status: "connecting",
+        revision: "1",
+        operationId: offerId,
+        offerId,
+        callId,
+        preparedLegUuid: legUuid
+      });
+    });
+    expect(sender.replaceTrack).toHaveBeenCalledWith(microphone);
+    expect(mocks.activateInboundMedia).toHaveBeenCalledWith(offerId, legUuid);
+    expect(mocks.startAccentConversion).not.toHaveBeenCalled();
+
+    await act(async () => {
+      activation.resolve({ ok: true });
+      await active;
+    });
+    expect(mocks.startAccentConversion).toHaveBeenCalledWith(sender, microphone, expect.any(Function));
+    act(() => mocks.startAccentConversion.mock.calls[0][2]());
+    expect(result.current.accentConversionFallback).toBe(true);
+    act(() => warm.emit("Terminated"));
+    expect(stop).toHaveBeenCalledOnce();
+    expect(result.current.accentConversionFallback).toBe(false);
+    unmount();
+    playback.mockRestore();
+  });
+
   function serviceInvitation(operation = "20000000-0000-4000-8000-000000000001") {
     let listener: ((state: string) => void) | undefined;
     const headers: Record<string, string> = {

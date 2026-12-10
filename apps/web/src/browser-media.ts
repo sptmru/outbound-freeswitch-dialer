@@ -96,7 +96,10 @@ export class BrowserMediaTelemetryCollector {
     relayProtocol: null
   };
 
-  constructor(private readonly peerConnection: RTCPeerConnection) {
+  constructor(
+    private readonly peerConnection: RTCPeerConnection,
+    private readonly microphoneTrack?: MediaStreamTrack
+  ) {
     this.captureMicrophoneSettings();
   }
 
@@ -210,7 +213,9 @@ export class BrowserMediaTelemetryCollector {
   }
 
   private captureMicrophoneSettings(): void {
-    const track = this.peerConnection.getSenders().find((sender) => sender.track?.kind === "audio")?.track;
+    const track =
+      this.microphoneTrack ??
+      this.peerConnection.getSenders().find((sender) => sender.track?.kind === "audio")?.track;
     const settings = track?.getSettings() as (MediaTrackSettings & { latency?: number }) | undefined;
     if (!settings) return;
     this.microphone = {

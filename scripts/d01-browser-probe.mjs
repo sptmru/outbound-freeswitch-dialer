@@ -16,7 +16,7 @@ import react from "@vitejs/plugin-react";
 import { chromium } from "playwright";
 import { render } from "./a05-rebridge-probe.mjs";
 import { openEsl } from "./a02-ingress-probe.mjs";
-import { endpoint, until, assertTone } from "./a05-media.mjs";
+import { endpoint, until, assertTone, power } from "./a05-media.mjs";
 import { cleanupFixture } from "../tests/fixtures/inbound/cleanup.mjs";
 import { DeskSessions } from "../apps/api/dist-test/desk-sessions.js";
 import { registerDeskSessionRoutes } from "../apps/api/dist-test/dashboard/desk-sessions.js";
@@ -30,6 +30,7 @@ import { registerServiceInviteRoutes } from "../apps/api/dist-test/dashboard/ser
 import { serviceOperation } from "../tests/fixtures/inbound/service-invite.mjs";
 import { serviceInviteCommand } from "../apps/api/dist-test/service-invite-command.js";
 const serviceMatrix = process.env.E04_SERVICE_INVITES === "1";
+const accentMatrix = process.env.D01_BROWSER_ACCENT === "1";
 
 const [mode, directory] = process.argv.slice(2);
 assert.match(directory ?? "", /^\/tmp\/outbound-d01\.[A-Za-z0-9]+$/);
@@ -96,6 +97,7 @@ if (mode === "render") {
   await build({
     configFile: false,
     envDir: false,
+    define: { "import.meta.env.VITE_AGENT_ACCENT_CONVERSION": JSON.stringify(String(accentMatrix)) },
     root: new URL("./fixtures/d01-browser", import.meta.url).pathname,
     plugins: [react()],
     build: { target: "esnext", outDir: join(directory, "web"), emptyOutDir: true }
@@ -191,7 +193,7 @@ async function browserTone(page) {
     }
   });
 }
-async function media(page) {
+async function media(page, expectedFrequency = 880, excludedFrequency) {
   let audio;
   await until(
     async () => {
@@ -215,7 +217,12 @@ async function media(page) {
     () => {
       if (customer.received.length <= offset + 4000) return false;
       try {
-        customerTone = assertTone(customer.received.slice(offset + 1600, offset + 4000), 880);
+        const samples = customer.received.slice(offset + 1600, offset + 4000);
+        customerTone = assertTone(samples, expectedFrequency);
+        if (excludedFrequency) {
+          customerTone.excludedLevel = power(samples, excludedFrequency);
+          assert.ok(customerTone.excludedLevel < customerTone.level / 10, "unexpected second signal");
+        }
         return true;
       } catch (error) {
         lastError = error.message;
@@ -224,7 +231,7 @@ async function media(page) {
         return false;
       }
     },
-    "far end decoded 880 Hz within 5s",
+    `far end decoded ${expectedFrequency} Hz within 5s`,
     5000
   ).catch((error) => {
     throw new Error(`${error.message}; ${lastError ?? "no fresh RTP"}`);
@@ -453,6 +460,35 @@ try {
       };
     });
     const page = await context.newPage();
+    if (accentMatrix) {
+      await page.route("**/krisp/krispsdk.mjs", (route) =>
+        direction === "transfer"
+          ? route.fulfill({ status: 404 })
+          : route.fulfill({
+              contentType: "application/javascript",
+              body: `export default class TestAccentSdk {
+                static isSupported() { return true; }
+                constructor({ callbacks }) { this.fail = callbacks.errorCallback; }
+                async init() {}
+                async createAccentReductionFilter({ audioContext }, ready) {
+                  const input = audioContext.createGain();
+                  const output = audioContext.createGain();
+                  output.gain.value = 0.3;
+                  const tone = audioContext.createOscillator();
+                  tone.frequency.value = 1320;
+                  tone.connect(output);
+                  input.connect = (destination) => output.connect(destination);
+                  input.disconnect = () => output.disconnect();
+                  input.enable = () => tone.start();
+                  input.dispose = () => tone.stop();
+                  window.d01Accent = { ready, fail: this.fail };
+                  return input;
+                }
+                dispose() {}
+              }`
+            })
+      );
+    }
     page.on("websocket", (ws) => {
       for (const [event, direction] of [
         ["framesent", "sent"],
@@ -667,6 +703,22 @@ try {
     assert.match(await command(`uuid_bridge ${seeded.customerUuid} ${seeded.agentUuid}`), /^\+OK/);
     await page.waitForFunction(() => window.d01?.callState === "active");
     const baseline = await media(page);
+    if (accentMatrix && direction === "transfer") {
+      await page.waitForFunction(() => window.d01.accentConversionFallback);
+      await pass(`${direction}: missing accent SDK leaves original audio`, { media: baseline });
+    } else if (accentMatrix) {
+      await page.waitForFunction(() => window.d01Accent);
+      await page.evaluate(() => window.d01Accent.ready());
+      const converted = await media(page, 1320, 880);
+      await page.evaluate(() => window.d01Accent.fail());
+      await page.waitForFunction(() => window.d01.accentConversionFallback);
+      const fallback = await media(page, 880, 1320);
+      await pass(`${direction}: receiver decodes the accent filter and then the original microphone`, {
+        initial: baseline.customer,
+        processed: converted.customer,
+        fallback: fallback.customer
+      });
+    }
     if (serviceMatrix && seeded.sourceUuid) {
       const bridges = observer.events
         .filter(

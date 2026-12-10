@@ -44,6 +44,19 @@ This proves interpolation only. Production deployment still requires `./scripts/
 
 Certificate automation issues one SAN certificate covering `LETSENCRYPT_DOMAIN` and `GRAFANA_DOMAIN`. Both DNS records must resolve to the deployment host before `scripts/ensure-cert.sh` runs.
 
+### Agent Desk accent conversion pilot
+
+`VITE_AGENT_ACCENT_CONVERSION` is a web build flag and defaults to `false`. The pilot uses Krisp's North American English Accent Conversion model in the agent's browser for incoming and outgoing Agent Desk calls. The browser sends the agent's ordinary microphone audio while the model starts. If startup times out or the filter reports a failure, the browser uses the ordinary microphone for the rest of that call and shows a notice in Agent Desk.
+
+1. Obtain the licensed [Accent Conversion Browser SDK](https://developers-docs.krisp.ai/docs/rtc-accent-conversion-web-browser-sdk) and North American English model from Krisp. Verify the trial's allowed origins and licensing instructions. The web build flag is public browser configuration.
+2. Put the contents of the SDK `dist` directory in the gitignored `apps/web/public/krisp/` directory, keeping the vendor's directory layout. The adapter loads `/krisp/krispsdk.mjs` and `/krisp/models/modelAR.kef` from the web origin. Use the vendor-provided North American model at that path. Keep private credentials outside Vite variables and static assets.
+3. For local development, run `VITE_AGENT_ACCENT_CONVERSION=true npm run dev:web`. For the Docker staging pilot, set `VITE_AGENT_ACCENT_CONVERSION=true` in the staging deployment environment and build the web image with the licensed files present. Recreate the proxy with the same setting to allow WebAssembly and blob workers in its Content Security Policy. Use HTTPS or localhost and start acceptance in desktop Chromium. `SharedArrayBuffer` is disabled for this integration.
+4. On an inbound and an outbound test call, listen on the receiving phone, compare speech with and without processing, and measure added latency. Test a missing model on a new call and a reported filter failure during a call. Confirm the ordinary voice and Agent Desk notice in both failure cases. Test the exact vendor build and the target staging origin before client handoff.
+
+Run `D01_BROWSER_ACCENT=1 E04_SERVICE_INVITES=1 npm run test:desk:browser` for the isolated Chromium/FreeSWITCH regression. The fixture decodes the original and the replacement audio at the receiving SIP endpoint and checks the fallback after a simulated filter failure or unavailable module. It uses synthetic tones. See the [isolated harness requirements](runbooks/inbound-test-harness.md).
+
+To turn off the pilot, set `VITE_AGENT_ACCENT_CONVERSION=false`, rebuild the web image and recreate the proxy. The pilot applies to the Agent Desk microphone. A client-owned softphone needs its own Krisp integration before it can apply the same conversion.
+
 ### Secrets and identities
 
 Production preflight requires independent, non-placeholder values for:

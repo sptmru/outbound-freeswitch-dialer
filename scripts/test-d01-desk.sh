@@ -45,7 +45,7 @@ sha256sum "$ROOT_DIR"/apps/api/src/service-invite*.ts "$ROOT_DIR"/apps/api/src/d
   "$ROOT_DIR"/apps/api/src/desk-sessions*.ts "$ROOT_DIR"/apps/api/src/dashboard/desk-sessions.ts \
   "$ROOT_DIR"/apps/api/src/esl.ts "$ROOT_DIR"/apps/api/src/freeswitch/provisioning.ts "$ROOT_DIR"/apps/api/src/call-admission.ts \
   "$ROOT_DIR"/apps/api/src/eligibility.ts "$ROOT_DIR"/packages/shared/src/*.ts \
-  "$ROOT_DIR"/apps/web/src/{softphone,desk-session,api,service-invites,browser-media,audio-setup,sip-dialog-recovery}.ts \
+  "$ROOT_DIR"/apps/web/src/{softphone,desk-session,api,service-invites,browser-media,audio-setup,sip-dialog-recovery,agent-accent-conversion}.ts \
   "$ROOT_DIR"/scripts/fixtures/d01-browser/* \
   "$ROOT_DIR"/apps/api/db/migrations/*.sql "$ROOT_DIR"/tests/fixtures/inbound/cleanup.mjs > "$RUN_DIR/source-sha256.txt"
 docker run -d --name "$NET_CONTAINER" --network none --memory 32m --pids-limit 8 \

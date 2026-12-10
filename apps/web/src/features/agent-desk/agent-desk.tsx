@@ -493,6 +493,11 @@ export function AgentDesk({
   });
   const deskAlerts = (
     <>
+      {softphone.accentConversionFallback && (
+        <p role="status" className="desk-notice">
+          Accent conversion is unavailable. This call is using your regular microphone audio.
+        </p>
+      )}
       {desk.coordination && (
         <CallOfferCard
           desk={desk}
