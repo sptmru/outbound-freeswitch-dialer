@@ -45,7 +45,14 @@ export function validateCapacityLimits(value: unknown): CapacityLimits {
 }
 
 export type CapacityKind =
-  "inbound" | "outbound" | "outbound_customer" | "browser" | "supervisor" | "transfer" | "forward";
+  | "inbound"
+  | "maxotel"
+  | "outbound"
+  | "outbound_customer"
+  | "browser"
+  | "supervisor"
+  | "transfer"
+  | "forward";
 type Resource =
   | "queue_waiting"
   | "customer_channel"
@@ -160,6 +167,10 @@ export class CallCapacity {
         add("queue_waiting", call.inbound_queue_id);
         add("customer_channel");
         add("trunk_call", "default");
+        break;
+      case "maxotel":
+        if (call.source !== "maxotel") throw new CapacityError("direction_mismatch");
+        add("customer_channel");
         break;
       case "outbound_customer":
       case "outbound":

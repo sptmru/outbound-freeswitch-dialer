@@ -236,7 +236,13 @@ async function recoverBridgeEffect(
     return;
   if (action === "park")
     effect = (await command(`uuid_getvar ${op.call_id} current_application`)).trim() === "park";
-  if (action === "bridge") effect = (await command(`uuid_getvar ${op.call_id} bridge_uuid`)).trim() === uuid;
+  if (action === "bridge") {
+    effect = (await command(`uuid_getvar ${op.call_id} bridge_uuid`)).trim() === uuid;
+    if (r.maxotel)
+      effect &&=
+        (await command(`uuid_getvar ${uuid} bridge_uuid`)).trim() === op.call_id &&
+        /^Caller-Channel-Answered-Time: [1-9][0-9]*$/im.test(await command(`uuid_dump ${op.call_id}`));
+  }
   if (!effect || !current()) return;
   await withCallAdmission(db, { callIds: [op.call_id] }, async () => {
     if (!current()) throw new Error("recovery_observation_changed");
@@ -267,7 +273,9 @@ async function recoverBridgeEffect(
         [leg.participant_id]
       );
       await db.query(
-        "update calls set state='agent_connected',agent_connected_at=coalesce(agent_connected_at,clock_timestamp()),queue_exited_at=coalesce(queue_exited_at,clock_timestamp()) where id=$1",
+        `update calls set state='agent_connected',agent_connected_at=coalesce(agent_connected_at,clock_timestamp()),
+          started_at=case when source='maxotel' then coalesce(started_at,clock_timestamp()) else started_at end,
+          queue_exited_at=case when source='dialler' then coalesce(queue_exited_at,clock_timestamp()) else queue_exited_at end where id=$1`,
         [op.call_id]
       );
       await db.query(

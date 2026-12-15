@@ -26,7 +26,7 @@ export const callStates = [
 
 export type CallState = (typeof callStates)[number];
 
-export const callOutcomes = [
+export const manualCallOutcomes = [
   "answered",
   "not_answered",
   "busy",
@@ -37,6 +37,8 @@ export const callOutcomes = [
   "customer_hung_up",
   "suppressed"
 ] as const;
+
+export const callOutcomes = [...manualCallOutcomes, "canceled", "ignored", "answered_elsewhere"] as const;
 
 export type CallOutcome = (typeof callOutcomes)[number];
 
@@ -548,6 +550,7 @@ export type AdminRecordingListResponse = AdminLibraryPage<AdminOverviewResponse[
 export type AdminUserListResponse = AdminLibraryPage<AdminOverviewResponse["users"][number]>;
 
 export interface CallHistoryContext {
+  source?: "dialler" | "maxotel";
   direction: "inbound" | "outbound";
   did: string | null;
   queueId: string | null;

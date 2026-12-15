@@ -150,20 +150,23 @@ async function refresh(
   await c.query(
     `with stamp as materialized(select clock_timestamp() as at)
     update call_offers o set state='canceled',reason='eligibility_changed',closed_at=stamp.at
-    from stamp,calls c join campaigns p on p.id=c.campaign_id
+    from stamp,calls c left join campaigns p on p.id=c.campaign_id
     left join inbound_ingress_evidence e on e.call_id=c.id
     where o.call_id=c.id and o.agent_id=$1 and o.kind='inbound' and o.state='pending'
       and ($2::boolean or o.desk_session_id is distinct from $3::uuid or o.desk_revision is distinct from $4::bigint
-        or o.binding_generation is distinct from $5::bigint or p.status<>'active'
-        or ${inboundRecipientSql("$6")} is not true or c.state<>'queued' or c.ended_at is not null
-        or c.queue_exited_at is not null or c.fallback_started_at is not null or c.queue_deadline_at<=stamp.at)`,
+        or o.binding_generation is distinct from $5::bigint or c.ended_at is not null
+        or (c.source='maxotel' and (c.state<>'received' or $7::boolean))
+        or (c.source='dialler' and (p.status<>'active'
+          or ${inboundRecipientSql("$6")} is not true or c.state<>'queued' or c.queue_exited_at is not null
+          or c.fallback_started_at is not null or c.queue_deadline_at<=stamp.at)))`,
     [
       agentId,
       blocked !== null,
       desk?.id ?? null,
       desk?.revision ?? null,
       desk?.binding_generation ?? null,
-      desk?.campaign_id ?? null
+      desk?.campaign_id ?? null,
+      a.startPaused
     ]
   );
   await c.query(

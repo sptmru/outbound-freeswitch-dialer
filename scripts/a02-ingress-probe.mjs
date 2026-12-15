@@ -131,13 +131,14 @@ export async function invite({
   allowNoFinal = false,
   maxRtpPort = 20040,
   frequency,
+  callId = `${randomUUID()}@a02.invalid`,
+  extraHeaders = [],
   control
 }) {
   const sip = dgram.createSocket("udp4");
   const rtp = dgram.createSocket("udp4");
   const messages = [];
   const packets = [];
-  const callId = `${randomUUID()}@a02.invalid`;
   const spoof = "11111111-1111-4111-8111-111111111111";
   const started = Date.now();
   let audioTimer;
@@ -243,30 +244,35 @@ export async function invite({
         sip.send(response, peer.port, peer.address);
       }
     });
-    send(
-      "INVITE",
-      uri,
-      1,
-      to,
-      [
-        "Content-Type: application/sdp",
-        ...(forged
-          ? [
-              `X-Outbound-Dialer-Call-ID: ${spoof}`,
-              `X-Outbound-Dialer-Operation-ID: ${spoof}`,
-              `X-Outbound-Dialer-Supervisor-Session-ID: ${spoof}`,
-              `X-outbound_dialer_call_id: ${spoof}`,
-              `variable_outbound_dialer_call_id: ${spoof}`,
-              "X-A02-Trusted: true",
-              "X-A02-Validated-DID: +12025550100",
-              "P-Asserted-Identity: <sip:+12025550100@trusted.invalid>",
-              "Diversion: <sip:+12025550100@trusted.invalid>"
-            ]
-          : [])
-      ],
-      sdp
-    );
+    const sendInvite = () =>
+      send(
+        "INVITE",
+        uri,
+        1,
+        to,
+        [
+          "Content-Type: application/sdp",
+          ...extraHeaders,
+          ...(forged
+            ? [
+                `X-Outbound-Dialer-Call-ID: ${spoof}`,
+                `X-Outbound-Dialer-Operation-ID: ${spoof}`,
+                `X-Outbound-Dialer-Supervisor-Session-ID: ${spoof}`,
+                `X-outbound_dialer_call_id: ${spoof}`,
+                `variable_outbound_dialer_call_id: ${spoof}`,
+                "X-A02-Trusted: true",
+                "X-A02-Validated-DID: +12025550100",
+                "P-Asserted-Identity: <sip:+12025550100@trusted.invalid>",
+                "Diversion: <sip:+12025550100@trusted.invalid>"
+              ]
+            : [])
+        ],
+        sdp
+      );
+    sendInvite();
     control?.({
+      retransmit: sendInvite,
+      messages: () => messages,
       packets: () => packets,
       cancel: () => send("CANCEL", uri, 1, to),
       hangup: () => send("BYE", dialogTarget, 2, dialogTo, [], "", `z9hG4bK${randomUUID()}`)

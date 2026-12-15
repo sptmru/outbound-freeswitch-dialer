@@ -319,6 +319,9 @@ export function HistoryView({
               "voicemail_dropped",
               "agent_canceled",
               "customer_hung_up",
+              "canceled",
+              "ignored",
+              "answered_elsewhere",
               "suppressed"
             ].map((item) => (
               <option key={item} value={item}>
@@ -498,7 +501,11 @@ export function HistoryView({
                   {call.context?.did ? ` · ${call.context.did}` : ""}
                 </small>
               </span>
-              <span>{call.campaignName}</span>
+              <span>
+                {call.context?.source === "maxotel"
+                  ? (call.context.queueName ?? "MaxoTel")
+                  : call.campaignName}
+              </span>
               <span>{call.agentName}</span>
               <span>
                 {formatDateTime(call.createdAt)}

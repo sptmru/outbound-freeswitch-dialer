@@ -5,6 +5,26 @@ local function uuid(v) return type(v) == "string" and #v == 36 and v:match("^[0-
 local function quote(v) return "'" .. tostring(v):gsub("'", "''") .. "'" end
 local function hex(v) return (v:gsub(".", function(c) return string.format("%02x", string.byte(c)) end)) end
 local api = freeswitch.API()
+-- The browser is already answered and has supplied media before C03 sends
+-- this command. Recheck both exact channels on the switch before accepting
+-- the provider INVITE. The command receipt fences answer and bridge together.
+local function maxotel_bridge(customer, agent)
+  local function value(leg, name)
+    return api:execute("uuid_getvar", leg .. " " .. name):gsub("%s+$", "")
+  end
+  if not uuid(customer) or not uuid(agent)
+      or value(customer, "outbound_dialer_maxotel_ingress") ~= "true"
+      or value(agent, "outbound_dialer_call_id") ~= customer
+      or not api:execute("uuid_dump", agent):match("\nCaller%-Channel%-Answered%-Time: [1-9]%d*") then
+    return "-ERR MaxoTel bridge identities unavailable"
+  end
+  api:execute("uuid_setvar", agent .. " hangup_after_bridge true")
+  local answer = api:execute("uuid_answer", customer)
+  if answer:sub(1,3) ~= "+OK" then return "-ERR MaxoTel answer failed" end
+  local result = api:execute("uuid_bridge", customer .. " " .. agent)
+  if result:sub(1,3) == "+OK" then api:execute("sched_del", customer) end
+  return result
+end
 local boot = api:execute("global_getvar", "core_uuid"):gsub("%s+$", "")
 local mode, expected, job, operation = argv[1], argv[2], argv[3], argv[4]
 if not uuid(boot) then stream:write("-ERR invalid incarnation"); return end
@@ -69,7 +89,9 @@ local ok, result = pcall(function()
   if target then
     api:execute("uuid_setvar_multi", target .. " outbound_dialer_command_job=" .. job .. ";outbound_dialer_command_core=" .. boot)
   end
-  local body = api:executeString(command)
+  local customer, agent = command:match("^maxotel_bridge ([0-9a-f%-]+) ([0-9a-f%-]+)$")
+  local body
+  if customer then body = maxotel_bridge(customer, agent) else body = api:executeString(command) end
   -- Result persistence precedes both the wrapper return and BACKGROUND_JOB.
   sql("update receipts set state='completed',body=" .. quote(body:sub(1,4096)) .. " where job=" .. quote(job))
   return body

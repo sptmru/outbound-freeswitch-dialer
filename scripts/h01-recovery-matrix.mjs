@@ -219,10 +219,9 @@ export async function proveLifecycleRecovery({
       await until(() => live.control.packets().length >= 15, "actual RTP on recovered caller");
       const result = await end(live);
       assert.equal(result.final, 200);
-      const waitingTone = assertTone(
-        result.rtp.slice(-15).flatMap((p) => p.payload.map(decodeUlaw)),
-        440
-      );
+      // The product waiting dialplan emits the Australian 400 + 450 Hz ringback.
+      const waitingSamples = result.rtp.slice(-15).flatMap((p) => p.payload.map(decodeUlaw));
+      const waitingTone = [assertTone(waitingSamples, 400), assertTone(waitingSamples, 450)];
       await clean(live.row.uuid);
       await waitForTerminalAck(live.row.uuid);
       await stop();

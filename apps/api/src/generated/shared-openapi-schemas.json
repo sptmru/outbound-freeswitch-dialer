@@ -211,7 +211,7 @@
       "transferId": { "type": ["string", "null"] },
       "state": { "$ref": "OfferState#" },
       "deadlineAt": { "type": "string" },
-      "campaignId": { "type": "string" },
+      "campaignId": { "type": ["string", "null"] },
       "callingNumber": { "type": "string" },
       "closureReason": { "type": ["string", "null"] }
     },
@@ -780,7 +780,10 @@
       "voicemail_dropped",
       "agent_canceled",
       "customer_hung_up",
-      "suppressed"
+      "suppressed",
+      "canceled",
+      "ignored",
+      "answered_elsewhere"
     ]
   },
   "CallRecordingStatus": {
@@ -1587,6 +1590,7 @@
     "$id": "CallHistoryContext",
     "type": "object",
     "properties": {
+      "source": { "type": "string", "enum": ["dialler", "maxotel"] },
       "direction": { "type": "string", "enum": ["inbound", "outbound"] },
       "did": { "type": ["string", "null"] },
       "queueId": { "type": ["string", "null"] },

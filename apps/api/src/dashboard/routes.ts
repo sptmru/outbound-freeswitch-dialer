@@ -16,7 +16,7 @@ import { pipeline } from "node:stream/promises";
 import type pg from "pg";
 import {
   coordinationErrorCodes,
-  callOutcomes,
+  manualCallOutcomes,
   type AdminAnalyticsResponse,
   type AdminAuditResponse,
   type AdminCampaignListResponse,
@@ -272,7 +272,7 @@ function callEndAuditHeader(request: FastifyRequest, name: string): string | nul
 }
 
 const updateCallStatusSchema = z.object({
-  outcome: z.enum(callOutcomes)
+  outcome: z.enum(manualCallOutcomes)
 }) satisfies z.ZodType<UpdateCallStatusRequest>;
 
 const dropVoicemailSchema = z

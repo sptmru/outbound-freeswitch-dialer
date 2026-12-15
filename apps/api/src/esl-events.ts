@@ -450,7 +450,11 @@ async function persistFreeSwitchLifecycleEvent(
   if (await persistInboundForwardingEvent(pool, frame.headers)) return;
   if (await persistInboundFallbackEvent(pool, frame.headers)) return;
   if (await persistInboundQueueEvent(pool, frame.headers, frame.body)) return;
-  if (isInitialIngressEvent(frame.headers)) return;
+  if (
+    isInitialIngressEvent(frame.headers) ||
+    frame.headers["variable_outbound_dialer_maxotel_ingress"] === "true"
+  )
+    return;
   if (
     eventName === "BACKGROUND_JOB" &&
     ((await persistNativeCommandJob(pool, {

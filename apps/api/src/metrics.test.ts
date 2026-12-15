@@ -137,7 +137,10 @@ describe("application metrics", () => {
       "voicemail_dropped",
       "agent_canceled",
       "customer_hung_up",
-      "suppressed"
+      "suppressed",
+      "canceled",
+      "ignored",
+      "answered_elsewhere"
     ]);
 
     const metrics = await __testing.metrics();

@@ -88,7 +88,8 @@ export async function acceptInboundOffer(
         throw new AdmissionError("not_controller");
       const call = (
         await db.query(
-          `select *,queue_deadline_at>=clock_timestamp()+$2::int*interval '1 millisecond' as budget from calls where id=$1`,
+          `select *,source='maxotel' or queue_deadline_at>=clock_timestamp()+$2::int*interval '1 millisecond' as budget
+           from calls where id=$1`,
           [found.call_id, inboundConnectionPolicy.connectMs]
         )
       ).rows[0];
@@ -114,18 +115,17 @@ export async function acceptInboundOffer(
           (await db.query("select $1::timestamptz<=clock_timestamp() as due", [previous.retry_at])).rows[0]
             .due);
       if (!call.budget || !due || (previous?.attempt ?? 0) >= 3) return { conflict: "offer_closed" };
-      // Waiting admission must have finished. No connection command can overtake it.
-      if (
-        !(
-          await db.query(
-            `select 1 from inbound_queue_admissions q join call_operations o on o.id=q.operation_id
-      join call_legs l on l.call_id=q.call_id and l.type='customer'
-      where q.call_id=$1 and o.state='succeeded' and l.freeswitch_uuid=$1::text and l.ended_at is null`,
-            [call.id]
-          )
-        ).rowCount
-      )
-        return { conflict: "coordination_unavailable" };
+      // Require the exact live customer channel. Dialler calls also require their waiting sender to be settled.
+      const customerLeg = (
+        await db.query(
+          `select id from call_legs l where l.call_id=$1 and l.type='customer'
+             and l.freeswitch_uuid=$1::text and l.ended_at is null
+             and ($2::boolean or exists(select 1 from inbound_queue_admissions q
+               join call_operations o on o.id=q.operation_id where q.call_id=$1 and o.state='succeeded'))`,
+          [call.id, call.source === "maxotel"]
+        )
+      ).rows[0];
+      if (!customerLeg) return { conflict: "coordination_unavailable" };
       const prepared =
         input.preparedLegUuid &&
         (
@@ -176,6 +176,7 @@ export async function acceptInboundOffer(
       ).rows[0].at;
       const request = {
         inboundConnection: true,
+        ...(call.source === "maxotel" ? { maxotel: true } : {}),
         rootOperationId: operationId,
         participantId,
         agentUuid,
@@ -244,6 +245,14 @@ export async function acceptInboundOffer(
         generation: slot.generation,
         callLegId: leg
       });
+      if (call.source === "maxotel")
+        await a.capacity.claim({
+          kind: "maxotel",
+          callId: call.id,
+          operationId: bridgeId,
+          generation: slot.generation,
+          callLegId: customerLeg.id
+        });
       await db.query(
         "insert into call_events(call_id,agent_id,event_type,state,raw_json) values($1,$2,'inbound_offer_accepted','connecting',$3)",
         [call.id, actor.agentId, response]

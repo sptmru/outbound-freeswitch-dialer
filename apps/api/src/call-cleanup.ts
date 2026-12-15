@@ -287,7 +287,7 @@ async function settleCleanup(admission: CallAdmission, callId: string, cleanupRe
       await admission.transition(token, "uncertain");
       continue;
     }
-    if (!p.leg_ended_at || !p.left_at) continue;
+    if (!p.leg_ended_at || !p.left_at || (call.source === "maxotel" && !call.ended_at)) continue;
     if (await admission.release(token, true)) {
       slots++;
       if (

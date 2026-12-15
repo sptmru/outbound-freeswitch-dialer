@@ -82,6 +82,12 @@ services:
       FREESWITCH_INGRESS_ENABLED: ${FREESWITCH_INGRESS_ENABLED:-false}
       FREESWITCH_INGRESS_SOCKET: ${FREESWITCH_INGRESS_SOCKET:-/var/lib/outbound-dialer/ingress/agent.sock}
       FREESWITCH_INBOUND_CONFIG_ENABLED: ${FREESWITCH_INBOUND_CONFIG_ENABLED:-false}
+      MAXOTEL_ENABLED: ${MAXOTEL_ENABLED:-false}
+      MAXOTEL_AGENT_EXTENSIONS: ${MAXOTEL_AGENT_EXTENSIONS:-}
+      MAXOTEL_TRUSTED_CIDRS: ${MAXOTEL_TRUSTED_CIDRS:-}
+      MAXOTEL_DID_HEADER: ${MAXOTEL_DID_HEADER:-}
+      MAXOTEL_QUEUE_HEADER: ${MAXOTEL_QUEUE_HEADER:-}
+      MAXOTEL_CALL_ID_HEADER: ${MAXOTEL_CALL_ID_HEADER:-}
       FREESWITCH_INBOUND_TRUSTED_CIDRS: ${FREESWITCH_INBOUND_TRUSTED_CIDRS:-}
       FREESWITCH_INBOUND_PRE_ADMISSION_LIMIT: ${FREESWITCH_INBOUND_PRE_ADMISSION_LIMIT:-8}
       FREESWITCH_TRUNK_CHANNEL_LIMIT: ${FREESWITCH_TRUNK_CHANNEL_LIMIT:-40}
@@ -304,6 +310,10 @@ services:
       FREESWITCH_INGRESS_ENABLED: ${FREESWITCH_INGRESS_ENABLED:-false}
       FREESWITCH_INGRESS_SOCKET: ${FREESWITCH_INGRESS_SOCKET:-/var/lib/outbound-dialer/ingress/agent.sock}
       FREESWITCH_INBOUND_CONFIG_ENABLED: ${FREESWITCH_INBOUND_CONFIG_ENABLED:-false}
+      MAXOTEL_ENABLED: ${MAXOTEL_ENABLED:-false}
+      MAXOTEL_TRUSTED_CIDRS: ${MAXOTEL_TRUSTED_CIDRS:-}
+      MAXOTEL_SIP_PROXY: ${MAXOTEL_SIP_PROXY:-}
+      MAXOTEL_CREDENTIALS_FILE: /run/maxotel-extensions
       FREESWITCH_MAX_SESSIONS: ${FREESWITCH_MAX_SESSIONS:-80}
       FREESWITCH_SESSIONS_PER_SECOND: ${FREESWITCH_SESSIONS_PER_SECOND:-20}
       FREESWITCH_DOMAIN: ${FREESWITCH_DOMAIN}
@@ -332,6 +342,12 @@ services:
       - freeswitch_generated:/var/lib/outbound-dialer/freeswitch
       - freeswitch_logs:/var/log/freeswitch
       - ../freeswitch/recordings:/var/lib/freeswitch/storage/recordings
+      - type: bind
+        source: ${MAXOTEL_CREDENTIALS_FILE:-/dev/null}
+        target: /run/maxotel-extensions
+        read_only: true
+        bind:
+          create_host_path: false
 
   ingress-journal:
     image: outbound-dialer-api:${APP_VERSION:-local}

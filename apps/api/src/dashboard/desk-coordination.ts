@@ -15,6 +15,7 @@ type DeskRow = {
   eligible: boolean;
   outboundCampaignActive: boolean;
   inboundWaiting: boolean;
+  maxotelActive: boolean;
 };
 
 /** One statement keeps the controller, offer, ownership and revision coherent. */
@@ -35,6 +36,7 @@ export async function readDeskCoordination(
       jsonb_build_object('state',s.state,'callId',s.call_id,'reservationId',s.reservation_id,
         'generation',s.generation::text) as slot,
       o.payload as offer,t.payload as transfer,i.payload as intent,
+      exists(select 1 from calls where id=s.call_id and source='maxotel') as "maxotelActive",
       coalesce(d.ready and d.actor_auth_version=u.auth_version and d.campaign_id is not distinct from $2::uuid
         and d.expires_at>statement_timestamp() and d.verified_generation=d.binding_generation
         and d.verified_endpoint is not null and d.verified_at>statement_timestamp()-interval '15 seconds',false) as ready,
@@ -64,7 +66,8 @@ export async function readDeskCoordination(
       where o.agent_id=a.id and o.state='pending' and o.deadline_at>statement_timestamp()
         and c.ended_at is null and o.desk_session_id=d.id and o.desk_revision=d.revision
         and o.binding_generation=d.binding_generation and d.campaign_id is not distinct from $2::uuid
-        and ((o.kind='inbound' and ${waitingInboundSql("a.id", "d.campaign_id")}
+        and ((o.kind='inbound' and c.source='maxotel' and c.state='received')
+          or (o.kind='inbound' and ${waitingInboundSql("a.id", "d.campaign_id")}
           and exists(select 1 from campaigns where id=c.campaign_id and status='active')
           and exists(select 1 from inbound_queue_admissions q join call_operations w on w.id=q.operation_id
             join call_legs l on l.call_id=q.call_id and l.type='customer'
@@ -112,7 +115,10 @@ export async function readDeskCoordination(
       ),
       accept: action(idle && Boolean(offer), "unavailable"),
       ignore: action(row.ready && Boolean(offer), "unavailable"),
-      transfer: action(row.ready && !row.paused && row.slot.state === "active", "unavailable")
+      transfer: action(
+        row.ready && !row.paused && row.slot.state === "active" && !row.maxotelActive,
+        "unavailable"
+      )
     }
   };
 }

@@ -213,3 +213,36 @@ remove unresolved evidence to make space. Capture binds loopback port 18093 only
 there are no new host-published ports. Node 22.13+ and a compatible journal/API
 filesystem identity are required. See [protocol, retention, alarms and loss
 boundaries](inbound-durable-ingress.md). Actual deployment remains separately authorized.
+
+## MaxoTel Hosted PBX
+
+`MAXOTEL_ENABLED` defaults to `false`. Enabling it requires the existing call
+coordination runtime and a working ESL listener. `MAXOTEL_AGENT_EXTENSIONS`
+accepts comma-separated `extension:agent-UUID` pairs. Each extension and agent
+may appear once. `MAXOTEL_TRUSTED_CIDRS` accepts comma-separated concrete
+provider source CIDRs without spaces. Both FreeSWITCH and the API check the
+network source. The registered Contact must reach the exact `gw+maxotel-<extension>`
+Request-URI user on the existing external Sofia profile.
+
+For FreeSWITCH, set `MAXOTEL_SIP_PROXY` and `MAXOTEL_CREDENTIALS_FILE` to an
+absolute path outside the repository. Set file permissions to `0600`. Use one
+`extension|SIP username|SIP password` row per extension, with no blank lines.
+Compose mounts the file read-only into FreeSWITCH. The entrypoint renders a
+private gateway file in the switch configuration directory. Keep both files out
+of log collection and artifact exports. Keep SIP tracing and packet capture off
+for provider registration traffic. The API receives the agent map and no
+provider credentials. The existing `SIP_TRUNK_*` configuration still controls
+outbound calls.
+
+Set `MAXOTEL_DID_HEADER`, `MAXOTEL_QUEUE_HEADER`, or
+`MAXOTEL_CALL_ID_HEADER` only after confirming the corresponding provider
+generated `X-*` header on the authorized test route. The DID value must be in
+E.164 format. The call ID must be stable across attempts for the same provider
+call and distinct for different calls. Without a verified ID, Dialler deduplicates
+the SIP identity on one extension and treats a new SIP dialog as a new offer.
+A cancellation alone records a canceled offer. A correlated bridge to a
+different agent can establish an answer elsewhere.
+
+Check the mappings in **Inbound routing → Check MaxoTel registrations** or
+`GET /api/admin/maxotel/extensions`. Follow the
+[MaxoTel pilot](maxotel-hosted-pbx-pilot.md) for provider verification and rollback.

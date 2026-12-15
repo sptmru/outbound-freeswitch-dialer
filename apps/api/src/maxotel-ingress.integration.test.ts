@@ -1,0 +1,264 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { test } from "node:test";
+import type pg from "pg";
+import { databaseConfig, testDatabaseUrl } from "../../../tests/fixtures/inbound/database.mjs";
+import { cleanupFixture } from "../../../tests/fixtures/inbound/cleanup.mjs";
+import {
+  admitMaxotelOffer,
+  maxotelInvite,
+  maxotelRegistrationFromStatus,
+  maxotelRegistrationStatus
+} from "./maxotel-ingress.js";
+import { maxotelConfiguration } from "./maxotel-config.js";
+import { loadConfig } from "./config.js";
+import { readDeskCoordination } from "./dashboard/desk-coordination.js";
+import { dispatchInboundOffers, ignoreInboundOffer } from "./inbound-dispatcher.js";
+import { acceptInboundOffer } from "./inbound-acceptance.js";
+import { persistInboundQueueEvent } from "./inbound-queue.js";
+import { getCallHistoryPage } from "./dashboard/responders.js";
+import { admitAutomaticOutbound, admitManualOutbound } from "./manual-outbound.js";
+
+const options = { skip: !process.env.TEST_DATABASE_URL };
+const config = loadConfig({
+  DATABASE_URL: "postgresql://localhost/test",
+  JWT_SECRET: "maxotel-fixture-jwt-secret-disposable"
+});
+
+test("MaxoTel validates exact Contact routing, source IP and optional metadata", async () => {
+  assert.deepEqual(await maxotelRegistrationStatus(config), { enabled: false, extensions: [] });
+  assert.equal(maxotelRegistrationFromStatus("State  REGED\nStatus  UP"), "registered");
+  assert.equal(maxotelRegistrationFromStatus("State  TRYING\nStatus  UP"), "unknown");
+  assert.equal(maxotelRegistrationFromStatus("State  FAIL_WAIT\nStatus  DOWN"), "unregistered");
+  assert.equal(maxotelRegistrationFromStatus("Invalid Gateway!"), "unregistered");
+
+  const agentId = randomUUID();
+  const uuid = randomUUID();
+  const settings = maxotelConfiguration({
+    ...config,
+    CALL_COORDINATION_ENABLED: true,
+    MAXOTEL_ENABLED: true,
+    MAXOTEL_AGENT_EXTENSIONS: `101:${agentId}`,
+    MAXOTEL_TRUSTED_CIDRS: "127.0.0.2/32",
+    MAXOTEL_DID_HEADER: "X-Lab-DID",
+    MAXOTEL_QUEUE_HEADER: "X-Lab-Queue",
+    MAXOTEL_CALL_ID_HEADER: "X-Lab-Call"
+  })!;
+  const channel = [
+    `Unique-ID: ${uuid}`,
+    "Call-Direction: inbound",
+    "variable_outbound_dialer_maxotel_ingress: true",
+    "variable_sip_gateway: maxotel-101",
+    "variable_sip_req_user: gw+maxotel-101",
+    "variable_sip_network_ip: 127.0.0.2",
+    "variable_sip_call_id: fixture-dialog",
+    "variable_sip_from_tag: fixture-tag",
+    "Caller-Caller-ID-Number: +12125550123",
+    "variable_sip_h_X-Lab-DID: +12125550124",
+    "variable_sip_h_X-Lab-Queue: Test Queue",
+    "variable_sip_h_X-Lab-Call: stable-fixture-call"
+  ].join("\n");
+  const parsed = maxotelInvite(settings, uuid, channel);
+  assert.equal(parsed?.agentId, agentId);
+  assert.equal(parsed?.caller, "+12125550123");
+  assert.equal(parsed?.did, "+12125550124");
+  assert.equal(parsed?.queue, "Test Queue");
+  assert.match(parsed?.callKey ?? "", /^[0-9a-f]{64}$/);
+  assert.equal(maxotelInvite(settings, uuid, channel.replace("127.0.0.2", "127.0.0.3")), null);
+  assert.equal(maxotelInvite(settings, uuid, channel.replace("gw+maxotel-101", "101")), null);
+  assert.equal(maxotelInvite(settings, uuid, channel.replaceAll("maxotel-101", "maxotel-102")), null);
+});
+
+async function fixture() {
+  const f = await cleanupFixture(databaseConfig(testDatabaseUrl()));
+  const pool: pg.Pool = f.pool;
+  const one = (sql: string, values: unknown[] = []) => pool.query(sql, values).then((r) => r.rows[0]);
+  const actor = { agentId: f.agentId, userId: f.userId, authVersion: 1 };
+  const mutation = () => ({
+    deskSessionId: f.input.deskSessionId,
+    expectedRevision: "1",
+    bindingGeneration: "1",
+    idempotencyKey: randomUUID()
+  });
+  const invite = () => ({
+    uuid: randomUUID(),
+    dialogKey: randomUUID(),
+    callKey: randomUUID(),
+    caller: "+12125550123",
+    did: null,
+    queue: null,
+    extension: "101",
+    agentId: f.agentId
+  });
+  const offer = (callId: string) => one("select * from call_offers where call_id=$1", [callId]);
+  const incoming = async (call = invite()) => {
+    assert.equal(await admitMaxotelOffer(f.pool, call), true);
+    return { ...call, offerId: (await offer(call.uuid)).id as string };
+  };
+  const end = (id: string, cause: string, leg = id) =>
+    persistInboundQueueEvent(f.pool, {
+      variable_outbound_dialer_call_id: id,
+      "unique-id": leg,
+      "event-name": "CHANNEL_HANGUP_COMPLETE",
+      "event-uuid": randomUUID(),
+      "hangup-cause": cause
+    });
+  const manual = () =>
+    admitManualOutbound(f.pool, config, {
+      actorUserId: f.userId,
+      actorAuthVersion: 1,
+      route: "/agent/manual-dial/start",
+      campaignId: f.campaignId,
+      phoneNumber: "+12125550155",
+      intent: { ...mutation(), startReason: "manual" }
+    });
+  return { ...f, pool, one, actor, mutation, invite, incoming, offer, end, manual };
+}
+
+test(
+  "MaxoTel addressed admission, cancellation history, Pause and exact deduplication",
+  options,
+  async () => {
+    const f = await fixture();
+    try {
+      await f.pool.query("update agent_desk_sessions set campaign_id=null where agent_id=$1", [f.agentId]);
+      const tooLate = f.invite();
+      await persistInboundQueueEvent(f.pool, {
+        variable_outbound_dialer_call_id: tooLate.uuid,
+        variable_outbound_dialer_maxotel_ingress: "true",
+        "unique-id": tooLate.uuid,
+        "event-name": "CHANNEL_HANGUP_COMPLETE",
+        "hangup-cause": "ORIGINATOR_CANCEL"
+      });
+      assert.equal(await admitMaxotelOffer(f.pool, tooLate), false);
+      assert.equal(await f.one("select id from calls where id=$1", [tooLate.uuid]), undefined);
+
+      const call = await f.incoming();
+      assert.equal(await admitMaxotelOffer(f.pool, call), true);
+      const projection = await readDeskCoordination(f.pool, f.userId, null);
+      assert.equal(projection?.offer?.id, call.offerId);
+      assert.equal(projection?.offer?.campaignId, null);
+      assert.equal(projection?.offer?.callingNumber, call.caller);
+      await f.end(call.uuid, "ORIGINATOR_CANCEL", randomUUID());
+      assert.equal((await f.offer(call.uuid)).state, "pending");
+      await f.end(call.uuid, "ORIGINATOR_CANCEL");
+      await f.end(call.uuid, "NORMAL_CLEARING");
+      assert.equal((await f.offer(call.uuid)).state, "canceled");
+      const history = await getCallHistoryPage(f.pool, { page: 1, pageSize: 10 });
+      const row = history.items.find((item) => item.id === call.uuid);
+      assert.equal(row?.outcome, "canceled");
+      assert.equal(row?.agentName, "C06");
+      assert.equal(row?.context?.source, "maxotel");
+      assert.equal(row?.context?.did, null);
+      assert.equal(row?.context?.queueId, null);
+      assert.equal(row?.context?.queueName, null);
+
+      const ignored = await f.incoming();
+      assert.equal(
+        (await ignoreInboundOffer(f.pool, f.actor, ignored.offerId, f.mutation())).status,
+        "applied"
+      );
+      await f.end(ignored.uuid, "USER_BUSY");
+      assert.equal((await f.one("select outcome from calls where id=$1", [ignored.uuid])).outcome, "ignored");
+      assert.equal(await admitMaxotelOffer(f.pool, { ...f.invite(), dialogKey: ignored.dialogKey }), false);
+      assert.equal(await admitMaxotelOffer(f.pool, { ...f.invite(), callKey: ignored.callKey }), false);
+      const next = await f.incoming();
+      await f.pool.query("update agents set availability_status='paused' where id=$1", [f.agentId]);
+      assert.equal(await dispatchInboundOffers(f.pool, f.agentId), null);
+      assert.equal(await admitMaxotelOffer(f.pool, f.invite()), false);
+      await f.end(next.uuid, "USER_BUSY");
+      await f.pool.query("update agents set availability_status='available' where id=$1", [f.agentId]);
+      const resumed = await f.incoming();
+      await f.end(resumed.uuid, "ORIGINATOR_CANCEL");
+      await f.pool.query("update agent_desk_sessions set ready=false where agent_id=$1", [f.agentId]);
+      assert.equal(await admitMaxotelOffer(f.pool, f.invite()), false);
+      await assert.rejects(
+        f.pool.query(
+          `insert into calls(direction,state,calling_number,arrived_at,destination_number,normalized_destination_number)
+       values('inbound','received','unknown',clock_timestamp(),'unknown','unknown')`
+        ),
+        /calls_inbound_identity_check/
+      );
+    } finally {
+      await f.cleanup();
+    }
+  }
+);
+
+for (const order of ["manual first", "accept first", "automatic defers", "automatic first"] as const) {
+  test(`MaxoTel shares durable admission with outbound: ${order}`, options, async () => {
+    const f = await fixture();
+    try {
+      await f.pool.query("update campaigns set auto_advance_to_next_lead_enabled=true where id=$1", [
+        f.campaignId
+      ]);
+      const lead = await f.one(
+        "insert into contacts(campaign_id,phone_number,normalized_phone_number,status) values($1,'+12125550145','+12125550145','completed') returning id",
+        [f.campaignId]
+      );
+      await f.pool.query(
+        "insert into contacts(campaign_id,phone_number,normalized_phone_number) values($1,'+12125550146','+12125550146')",
+        [f.campaignId]
+      );
+      const previous = await f.one(
+        `insert into calls(campaign_id,agent_id,contact_id,state,outcome,ended_at,destination_number,normalized_destination_number)
+         values($1,$2,$3,'completed','answered',clock_timestamp(),'+12125550145','+12125550145') returning id`,
+        [f.campaignId, f.agentId, lead.id]
+      );
+      const autoIntent = { ...f.mutation(), startReason: "automatic" as const, sourceCallId: previous.id };
+      const auto = () =>
+        admitAutomaticOutbound(f.pool, config, {
+          actorUserId: f.userId,
+          actorAuthVersion: 1,
+          campaignId: f.campaignId,
+          route: "/agent/call-next",
+          intent: autoIntent
+        });
+      if (order === "automatic first") {
+        assert.equal((await auto()).status, "started");
+        assert.equal(await admitMaxotelOffer(f.pool, f.invite()), false);
+        return;
+      }
+
+      const call = await f.incoming();
+      const accept = () => acceptInboundOffer(f.pool, f.actor, call.offerId, f.mutation());
+      if (order === "manual first") {
+        assert.equal((await f.manual()).status, "started");
+        assert.deepEqual(await accept(), { conflict: "slot_occupied" });
+        assert.equal((await f.offer(call.uuid)).reason, "manual_outbound_started");
+        return;
+      }
+      if (order === "automatic defers") assert.equal((await auto()).status, "deferred");
+      const accepted = await accept();
+      assert.ok("operationId" in accepted);
+      assert.equal(
+        (await f.one("select call_id from agent_call_slots where agent_id=$1", [f.agentId])).call_id,
+        call.uuid
+      );
+      await assert.rejects(f.manual(), /slot_occupied/);
+      assert.equal((await auto()).status, "canceled");
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test("MaxoTel Accept and a simultaneous manual start grant only one interactive slot", options, async () => {
+  const f = await fixture();
+  try {
+    const call = await f.incoming();
+    const [accept, manual] = await Promise.allSettled([
+      acceptInboundOffer(f.pool, f.actor, call.offerId, f.mutation()),
+      f.manual()
+    ]);
+    const accepted = accept.status === "fulfilled" && "operationId" in accept.value;
+    const started = manual.status === "fulfilled" && manual.value.status === "started";
+    assert.notEqual(accepted, started);
+    const slot = await f.one("select state,call_id from agent_call_slots where agent_id=$1", [f.agentId]);
+    assert.ok(["connecting", "reserved"].includes(slot.state));
+    assert.equal(slot.call_id, accepted ? call.uuid : started ? manual.value.callId : null);
+    assert.equal((await f.offer(call.uuid)).state, accepted ? "accepted" : "ignored");
+  } finally {
+    await f.cleanup();
+  }
+});

@@ -49,7 +49,7 @@ export async function getParticipationAnalytics(
   (select coalesce(jsonb_agg(jsonb_build_object('agentId',agent_id,'agentName',name,
     'direction',direction,'calls',calls,'connectedMs',ms,'mediaLegs',media_legs,
     'browserSegments',browser_segments) order by name,agent_id,direction),'[]'::jsonb) from attribution) as participation
-  from filtered where direction='inbound'`,
+  from filtered where direction='inbound' and source='dialler'`,
     [filters.from, filters.to, filters.campaignId]
   );
   return result.rows[0];

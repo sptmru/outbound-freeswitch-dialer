@@ -1,8 +1,9 @@
+import { maxotelRegistrationStatus } from "../maxotel-ingress.js";
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
 import { z } from "zod";
 import type { AppConfig } from "../config.js";
-import { requireUser } from "../auth/routes.js";
+import { requireAdmin, requireUser } from "../auth/routes.js";
 import {
   inboundAdminMutationSchema,
   saveInboundNumberSchema,
@@ -12,6 +13,11 @@ import {
 import { InboundAdminError, listInboundConfiguration, mutateInboundConfiguration } from "../inbound-admin.js";
 
 export function registerInboundAdminRoutes(app: FastifyInstance, config: AppConfig, pool: pg.Pool) {
+  app.get("/admin/maxotel/extensions", async (request, reply) => {
+    if (!(await requireAdmin(request, reply, config, pool))) return;
+    reply.header("Cache-Control", "no-store");
+    return maxotelRegistrationStatus(config);
+  });
   for (const resource of ["numbers", "queues", "flows"] as const) {
     for (const method of ["GET", "POST", "PATCH", "DELETE"] as const) {
       app.route({

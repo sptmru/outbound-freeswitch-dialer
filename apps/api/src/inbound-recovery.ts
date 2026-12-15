@@ -1,3 +1,4 @@
+import { finalizeMaxotelOffer } from "./maxotel-history.js";
 import type pg from "pg";
 import { randomUUID } from "node:crypto";
 import { withCallAdmission } from "./call-admission.js";
@@ -63,7 +64,14 @@ export async function recoverQuiescentCall(
       if (response === "false") absent.add(leg.id);
     }
     requireCurrent(current, signal);
-    return withCallAdmission(db, { callIds: [callId] }, async (a) => {
+    const recipient = (
+      await db.query(
+        `select o.agent_id from call_offers o join calls c on c.id=o.call_id
+       where c.id=$1 and c.source='maxotel' and o.kind='inbound'`,
+        [callId]
+      )
+    ).rows[0]?.agent_id;
+    return withCallAdmission(db, { callIds: [callId], agentIds: recipient ? [recipient] : [] }, async (a) => {
       requireCurrent(current, signal);
       if ((await unresolved()).rowCount) return "uncertain_sender";
       const fresh = (await db.query("select * from call_legs where call_id=$1 order by id", [callId])).rows;
@@ -109,14 +117,17 @@ export async function recoverQuiescentCall(
         // Missing terminal events cannot establish a successful conversation,
         // completed flow or voicemail. Preserve manual corrections and all
         // previously persisted terminal outcomes/deadlines.
-        await db.query(
-          `update calls set state='failed',outcome='failed',ended_at=clock_timestamp(),
+        if (call.source === "maxotel" && !call.ended_at)
+          await finalizeMaxotelOffer(db, call, new Date(), "INGRESS_ABSENT", {});
+        else
+          await db.query(
+            `update calls set state='failed',outcome='failed',ended_at=clock_timestamp(),
            terminal_source='lifecycle_recovery',terminal_event_name='RECOVERY_ABSENT',
            terminal_persisted_at=clock_timestamp(),inbound_end_reason=case when direction='inbound' then 'channel_absent_on_recovery' else inbound_end_reason end,
            queue_exited_at=case when direction='inbound' then coalesce(queue_exited_at,clock_timestamp()) else queue_exited_at end,
            updated_at=clock_timestamp() where id=$1 and ended_at is null and manual_status_locked_at is null`,
-          [callId]
-        );
+            [callId]
+          );
         await db.query(
           "update call_offers set state='canceled',reason='call_closed',closed_at=clock_timestamp() where call_id=$1 and state='pending' and kind='inbound'",
           [callId]

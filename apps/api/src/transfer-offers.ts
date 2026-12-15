@@ -121,7 +121,7 @@ async function source(a: CallAdmission, callId: string, agentId: string, partici
     join call_participants p on p.id=s.participant_id and p.call_id=c.id and p.agent_id=c.agent_id
     join call_legs l on l.participant_id=p.id and l.call_id=c.id and l.type='agent'
     join call_legs customer on customer.call_id=c.id and customer.type='customer'
-    where c.id=$1 and c.agent_id=$2 and c.ended_at is null and c.agent_released_at is null
+    where c.id=$1 and c.source='dialler' and c.agent_id=$2 and c.ended_at is null and c.agent_released_at is null
       and p.origin='native' and c.state in ('bridged','agent_connected')
       and s.state='active' and not s.reconciliation_required and p.connected_at is not null and p.left_at is null
       and l.ended_at is null and customer.ended_at is null and l.freeswitch_uuid is not null and customer.freeswitch_uuid is not null

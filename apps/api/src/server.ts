@@ -1,3 +1,5 @@
+import { maxotelConfiguration } from "./maxotel-config.js";
+import { startMaxotelIngress } from "./maxotel-ingress.js";
 import { startIngressReconciler } from "./inbound-ingress.js";
 import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
@@ -40,6 +42,7 @@ import { RuntimeSettingsService } from "./runtime-settings.js";
 import { createCallCoordinationRuntime } from "./call-coordination-runtime.js";
 
 const config = loadConfig();
+maxotelConfiguration(config);
 const app = Fastify({
   logger: {
     level: config.LOG_LEVEL,
@@ -70,6 +73,7 @@ let stopAgentDirectoryReconciler: (() => void) | null = null;
 let stopInboundConfigurationReconciler: (() => void) | null = null;
 let stopCallRecordingFinalizer: (() => void) | null = null;
 let stopPcapCaptureFinalizer: (() => void) | null = null;
+let stopMaxotelIngress: (() => void) | null = null;
 let stopOfferDispatcher: (() => void) | null = null;
 let coordination: Awaited<ReturnType<typeof createCallCoordinationRuntime>> = null;
 
@@ -184,6 +188,9 @@ async function start() {
   stopPcapCaptureFinalizer = startPcapCaptureFinalizer(pool, config, app.log).stop;
   if (!coordination) stopIngressReconciler = startIngressReconciler(pool, config, app.log);
   stopFreeSwitchEventListener = startFreeSwitchEventListener(config, pool, app.log, coordination?.recovery);
+  stopMaxotelIngress = startMaxotelIngress(pool, config, () =>
+    app.log.warn("MaxoTel ingress observation deferred")
+  );
   stopOfferDispatcher =
     coordination?.startDispatcher((error) =>
       app.log.warn({ err: error }, "Inbound offer dispatch deferred")
@@ -195,6 +202,7 @@ async function start() {
 
 const shutdown = async () => {
   app.log.info("shutting down");
+  stopMaxotelIngress?.();
   stopOfferDispatcher?.();
   stopAgentRegistrationReconciler?.();
   stopAgentDirectoryReconciler?.();

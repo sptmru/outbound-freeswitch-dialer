@@ -7,6 +7,8 @@ PG_IMAGE="postgres@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd5
 NODE_BIN="$(command -v node)"
 mode=()
 rtp_end=20040
+probe=scripts/e02-acceptance-probe.mjs
+maxotel_args=()
 timeout_seconds=600
 pg_memory=256m
 sustained=false
@@ -14,6 +16,10 @@ wal_dir=""
 wal_parent="${I03_PG_WAL_PARENT:-}"
 case "${1:-}" in
   "") ;;
+  --maxotel)
+    probe=scripts/maxotel-pilot-probe.mjs
+    rtp_end=20080
+    ;;
   --i03-load|--i03-soak|--i03-mixed)
     mode=("$@")
     if [[ "$1" == --i03-soak ]]; then
@@ -51,6 +57,21 @@ if [[ -n "$wal_parent" ]]; then
   esac
 fi
 RUN_DIR="$(mktemp -d /tmp/outbound-e02.XXXXXXXX)"
+maxotel_secrets=""
+if [[ "$probe" == scripts/maxotel-pilot-probe.mjs ]]; then
+  maxotel_secrets="$(mktemp /tmp/outbound-maxotel-credentials.XXXXXXXX)"
+  {
+    printf '101|pilot-extension-a|%s\n' "$(openssl rand -hex 18)"
+    printf '102|pilot-extension-b|%s\n' "$(openssl rand -hex 18)"
+    printf '103|pilot-extension-unmapped|%s\n' "$(openssl rand -hex 18)"
+  } > "$maxotel_secrets"
+  maxotel_args=(
+    --mount "type=bind,src=$maxotel_secrets,dst=/run/maxotel-extensions,readonly"
+    -e MAXOTEL_ENABLED=true -e MAXOTEL_CREDENTIALS_FILE=/run/maxotel-extensions
+    -e MAXOTEL_SIP_PROXY=127.0.0.2:5071 -e MAXOTEL_TRUSTED_CIDRS=127.0.0.2/32
+    -e FREESWITCH_AGENT_OPUS_ENABLED=true
+  )
+fi
 FS_CONTAINER="outbound-e02-fs-$(basename "$RUN_DIR")"
 PG_CONTAINER="outbound-e02-pg-$(basename "$RUN_DIR")"
 NET_CONTAINER="outbound-e02-net-$(basename "$RUN_DIR")"
@@ -69,7 +90,9 @@ cleanup() {
     docker exec "$PG_CONTAINER" psql -X -U postgres -d e02 -c 'select * from pg_stat_wal' \
       > "$RUN_DIR/pg-wal-final.txt" 2>&1 || true
   fi
-  docker logs "$FS_CONTAINER" > "$RUN_DIR/freeswitch-container.log" 2>&1 || true
+  if [[ -z "$maxotel_secrets" ]]; then
+    docker logs "$FS_CONTAINER" > "$RUN_DIR/freeswitch-container.log" 2>&1 || true
+  fi
   docker logs "$PG_CONTAINER" > "$RUN_DIR/postgres.log" 2>&1 || true
   if [[ -n "$wal_dir" ]]; then
     if docker rm -fv "$PG_CONTAINER" >> "$RUN_DIR/container-cleanup.txt" 2>&1 ||
@@ -82,6 +105,10 @@ cleanup() {
     if ! docker rm -fv "$FS_CONTAINER" "$NET_CONTAINER" >> "$RUN_DIR/container-cleanup.txt" 2>&1; then result=1; fi
   elif ! docker rm -fv "$FS_CONTAINER" "$PG_CONTAINER" "$NET_CONTAINER" > "$RUN_DIR/container-cleanup.txt" 2>&1; then
     result=1
+  fi
+  if [[ -n "$maxotel_secrets" ]]; then
+    rm -f -- "$maxotel_secrets"
+    rm -rf -- "$RUN_DIR/conf" "$RUN_DIR/db" "$RUN_DIR/log" "$RUN_DIR/generated/directory" "$RUN_DIR/generated/dialplan"
   fi
   echo "E02 artifacts: $RUN_DIR"
   exit "$result"
@@ -96,6 +123,13 @@ fi
 "$NODE_BIN" -e 'if (Number(process.versions.node.split(".")[0]) < 22) process.exit(1)'
 npm --workspace @outbound-dialer/shared run build
 node node_modules/typescript/bin/tsc -p apps/api/tsconfig.test.json
+if [[ -n "$maxotel_secrets" ]]; then
+  npm --workspace @outbound-dialer/web run build
+  sha256sum scripts/maxotel-pilot-probe.mjs apps/api/src/maxotel-*.ts \
+    infra/freeswitch/templates/dialplan/maxotel-ingress.xml.tpl \
+    infra/freeswitch/templates/sip_profiles/external/maxotel-extension.xml.tpl \
+    apps/web/dist/assets/* > "$RUN_DIR/maxotel-build-sha256.txt"
+fi
 mkdir "$RUN_DIR/socket"
 chmod 777 "$RUN_DIR/socket"
 git rev-parse HEAD > "$RUN_DIR/base-revision.txt"
@@ -148,6 +182,7 @@ fi
 docker run -d --name "$FS_CONTAINER" --network "container:$NET_CONTAINER" --memory 768m --pids-limit 256 \
   --security-opt no-new-privileges --cap-drop ALL \
   --mount "type=bind,src=$RUN_DIR,dst=/a02" --mount "type=bind,src=$RUN_DIR,dst=$RUN_DIR" --mount "type=bind,src=$ROOT_DIR/infra/freeswitch,dst=/repo,readonly" \
+  "${maxotel_args[@]}" \
   -e TEMPLATE_DIR=/repo/templates -e FREESWITCH_CONFIG_DIR=/a02/conf \
   -e FREESWITCH_GENERATED_CONFIG_DIR=/a02/generated -e FREESWITCH_LOG_DIR=/a02/log -e FREESWITCH_DB_DIR=/a02/db \
   -e FREESWITCH_ESL_PASSWORD=a02-disposable-only -e FREESWITCH_ESL_ACL=loopback.auto \
@@ -159,4 +194,17 @@ docker run -d --name "$FS_CONTAINER" --network "container:$NET_CONTAINER" --memo
   --entrypoint sh "$IMAGE" -c 'if [ ! -d /a02/conf ]; then cp -a /usr/share/freeswitch/conf/vanilla /a02/conf; fi; exec sh /repo/entrypoint.sh' > "$RUN_DIR/fs-id.txt"
 docker inspect "$FS_CONTAINER" "$PG_CONTAINER" "$NET_CONTAINER" --format '{{.Name}} {{json .HostConfig.NetworkMode}} {{json .HostConfig.PortBindings}}' > "$RUN_DIR/isolation.txt"
 PID="$(docker inspect "$NET_CONTAINER" --format '{{.State.Pid}}')"
-E02_PG_CONTAINER="$PG_CONTAINER" E02_FS_CONTAINER="$FS_CONTAINER" timeout "$timeout_seconds" nsenter --net="/proc/$PID/ns/net" "$NODE_BIN" scripts/e02-acceptance-probe.mjs "$RUN_DIR" "${mode[@]}"
+if [[ -n "$maxotel_secrets" && ( ! -r "/proc/$PID/ns/net" || "${MAXOTEL_BROWSER_DOCKER:-0}" == 1 ) ]]; then
+  PLAYWRIGHT_IMAGE="mcr.microsoft.com/playwright@sha256:5b8f294aff9041b7191c34a4bab3ac270157a28774d4b0660e9743297b697e48"
+  docker image inspect "$PLAYWRIGHT_IMAGE" --format '{{.Id}} {{json .RepoDigests}}' >> "$RUN_DIR/images.txt"
+  timeout "$timeout_seconds" docker run --rm --init --cap-drop ALL --shm-size 256m \
+    --network "container:$NET_CONTAINER" -w "$ROOT_DIR" \
+    --mount "type=bind,src=$ROOT_DIR,dst=$ROOT_DIR,readonly" \
+    --mount "type=bind,src=$RUN_DIR,dst=$RUN_DIR" \
+    --mount "type=bind,src=$maxotel_secrets,dst=$maxotel_secrets,readonly" \
+    -e MAXOTEL_TEST_CREDENTIALS="$maxotel_secrets" --entrypoint node \
+    "$PLAYWRIGHT_IMAGE" "$probe" "$RUN_DIR"
+else
+  MAXOTEL_TEST_CREDENTIALS="$maxotel_secrets" E02_PG_CONTAINER="$PG_CONTAINER" E02_FS_CONTAINER="$FS_CONTAINER" \
+    timeout "$timeout_seconds" nsenter --net="/proc/$PID/ns/net" "$NODE_BIN" "$probe" "$RUN_DIR" "${mode[@]}"
+fi

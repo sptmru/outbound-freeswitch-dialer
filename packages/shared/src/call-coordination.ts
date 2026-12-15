@@ -105,7 +105,7 @@ export interface CallOfferSnapshot {
   transferId: string | null;
   state: OfferState;
   deadlineAt: string;
-  campaignId: string;
+  campaignId: string | null;
   callingNumber: string;
   closureReason: string | null;
 }

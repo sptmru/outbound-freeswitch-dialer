@@ -31,7 +31,9 @@ export function inboundConnectionCommand(op: DurableCommand) {
       return serviceInviteCommand(op);
     }
     case "bridge":
-      return `uuid_bridge ${op.call_id} ${r.agentUuid}`;
+      return r.maxotel
+        ? `maxotel_bridge ${op.call_id} ${r.agentUuid}`
+        : `uuid_bridge ${op.call_id} ${r.agentUuid}`;
     case "cancel_guard":
       return `sched_del ${op.call_id}`;
     case "cleanup":
@@ -281,7 +283,7 @@ export async function settleInboundConnection(pool: pg.Pool, rootId: string) {
       )
         return null;
       const s = root.request.slot as SlotToken;
-      const released = await a.release(s, true);
+      const released = (call.source !== "maxotel" || call.ended_at) && (await a.release(s, true));
       for (const r of (
         await db.query(
           "select * from call_capacity_reservations where call_id=$1 and call_leg_id=$2 and state<>'released'",
@@ -292,7 +294,12 @@ export async function settleInboundConnection(pool: pg.Pool, rootId: string) {
           { id: r.id, callId: r.call_id, operationId: r.operation_id, generation: r.generation },
           true
         );
-      if (!call.ended_at && !call.agent_connected_at && call.state === "connecting") {
+      if (call.source === "maxotel" && !call.ended_at && !call.agent_connected_at) {
+        await db.query(
+          "update inbound_connection_attempts set settled_at=clock_timestamp(),outcome='fallback' where operation_id=$1",
+          [rootId]
+        );
+      } else if (!call.ended_at && !call.agent_connected_at && call.state === "connecting") {
         const clock = (
           await db.query(
             "select clock_timestamp() as now,extract(epoch from queue_deadline_at)*1000 as deadline from calls where id=$1",

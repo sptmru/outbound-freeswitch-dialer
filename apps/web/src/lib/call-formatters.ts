@@ -13,6 +13,9 @@ export function formatCallLifecycleStatus(
   if (outcome === "busy") {
     return "Busy";
   }
+  if (outcome === "answered_elsewhere") return "Answered by another agent";
+  if (outcome === "ignored") return "Ignored";
+  if (outcome === "canceled") return "Canceled";
   if (outcome === "not_answered") {
     return "No answer";
   }

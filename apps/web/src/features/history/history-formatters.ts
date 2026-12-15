@@ -78,7 +78,10 @@ export function formatOutcomeFilterOption(outcome: string): string {
     voicemail_dropped: "Voicemail dropped",
     agent_canceled: "Agent cancelled",
     customer_hung_up: "Customer hung up",
-    suppressed: "Suppressed"
+    suppressed: "Suppressed",
+    canceled: "Canceled",
+    ignored: "Ignored",
+    answered_elsewhere: "Answered by another agent"
   };
   return labels[outcome] ?? outcome.replaceAll("_", " ");
 }

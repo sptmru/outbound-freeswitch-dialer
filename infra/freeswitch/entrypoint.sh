@@ -261,6 +261,51 @@ else
 fi
 rm -f "$CONFIG_DIR/sip_profiles/external/${legacy_name}-gateway.xml"
 
+maxotel_gateways="$CONFIG_DIR/sip_profiles/external/maxotel-extensions.xml"
+maxotel_dialplan="$CONFIG_DIR/dialplan/maxotel-ingress.xml"
+case "${MAXOTEL_ENABLED:-false}" in
+  true)
+    required MAXOTEL_SIP_PROXY
+    required MAXOTEL_TRUSTED_CIDRS
+    required MAXOTEL_CREDENTIALS_FILE
+    umask 077
+    {
+      printf '%s\n' '<include>'
+      seen_extensions=" "
+      while IFS='|' read -r extension username password || [ -n "${extension:-}" ]; do
+        case "$extension" in
+          ''|*[!0-9]*) echo "Invalid MaxoTel credential row" >&2; exit 1;;
+        esac
+        case "$seen_extensions" in
+          *" $extension "*) echo "Duplicate MaxoTel extension" >&2; exit 1;;
+        esac
+        if [ "${#extension}" -gt 12 ] || [ -z "$username" ] || [ -z "$password" ]; then
+          echo "Invalid MaxoTel credential row" >&2
+          exit 1
+        fi
+        seen_extensions="$seen_extensions$extension "
+        sed -e "s|__EXTENSION__|$extension|g" \
+          -e "s|__USERNAME__|$(escape_xml_for_sed "$username")|g" \
+          -e "s|__PASSWORD__|$(escape_xml_for_sed "$password")|g" \
+          -e "s|__PROXY__|$(escape_xml_for_sed "$MAXOTEL_SIP_PROXY")|g" \
+          "$TEMPLATE_DIR/sip_profiles/external/maxotel-extension.xml.tpl"
+      done < "$MAXOTEL_CREDENTIALS_FILE"
+      if [ "$seen_extensions" = " " ]; then
+        echo "MaxoTel requires an extension credential row" >&2
+        exit 1
+      fi
+      printf '%s\n' '</include>'
+    } > "$maxotel_gateways.tmp"
+    chmod 600 "$maxotel_gateways.tmp"
+    mv "$maxotel_gateways.tmp" "$maxotel_gateways"
+    umask 022
+    cp "$TEMPLATE_DIR/dialplan/maxotel-ingress.xml.tpl" "$maxotel_dialplan"
+    cp "$TEMPLATE_DIR/inbound/maxotel-ingress.lua" "$CONFIG_DIR/scripts/maxotel-ingress.lua"
+    ;;
+  false) rm -f "$maxotel_gateways" "$maxotel_gateways.tmp" "$maxotel_dialplan";;
+  *) echo "MAXOTEL_ENABLED must be true or false" >&2; exit 1;;
+esac
+
 if [ "${FREESWITCH_RENDER_ONLY:-false}" = "true" ]; then
   echo "FreeSWITCH config rendered into $CONFIG_DIR"
   exit 0

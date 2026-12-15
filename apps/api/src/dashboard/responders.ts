@@ -418,8 +418,10 @@ async function getAgentMetrics(pool: pg.Pool, userId: string): Promise<AgentDesk
         (select count(*) from suppression_entries) as suppressed,
         (select count(distinct id) from agent_participation
           where connected_at >= (select starts_at from reporting_day)) as inbound_answered,
-        (select count(*) from call_offers o join agents a on a.id = o.agent_id cross join reporting_day d
+        (select count(*) from call_offers o join agents a on a.id = o.agent_id
+          join calls c on c.id=o.call_id cross join reporting_day d
           where a.user_id = $1 and o.kind = 'inbound' and o.state = 'expired'
+            and (c.source='dialler' or c.outcome='not_answered')
             and o.closed_at >= d.starts_at and o.closed_at < d.starts_at + interval '1 day'
         ) as inbound_expired_offers,
         (select floor(sum(extract(epoch from upper(span) - lower(span)))) from talk_intervals)
@@ -458,8 +460,8 @@ async function getAgentRecentCalls(pool: pg.Pool, userId: string): Promise<Agent
     `
       select
         calls.id,
-        calls.destination_number,
-        contacts.display_name as lead_name,
+        case when calls.source='maxotel' then calls.calling_number else calls.destination_number end as destination_number,
+        coalesce(contacts.display_name,case when calls.source='maxotel' then 'Incoming call' end) as lead_name,
         calls.outcome,
         calls.state,
         calls.created_at
@@ -722,7 +724,7 @@ export async function getCallHistoryPage(
     left join lateral (
       select matched_contacts.display_name
       from contacts matched_contacts
-      where matched_contacts.normalized_phone_number = calls.normalized_destination_number
+      where calls.source='dialler' and matched_contacts.normalized_phone_number = calls.normalized_destination_number
         and nullif(btrim(matched_contacts.display_name), '') is not null
       order by
         coalesce(matched_contacts.id = calls.contact_id, false) desc,
@@ -731,7 +733,8 @@ export async function getCallHistoryPage(
         matched_contacts.id desc
       limit 1
     ) resolved_contact on true
-    left join agents on agents.id = calls.agent_id
+    left join agents on agents.id = coalesce(calls.agent_id,case when calls.source='maxotel' then
+      (select agent_id from call_offers where call_id=calls.id and kind='inbound' limit 1) end)
     left join users on users.id = agents.user_id
     left join campaigns on campaigns.id = calls.campaign_id
     left join call_pcaps on call_pcaps.call_id = calls.id
@@ -933,7 +936,7 @@ export async function getCallDetail(pool: pg.Pool, callId: string): Promise<Call
       left join lateral (
         select matched_contacts.display_name
         from contacts matched_contacts
-        where matched_contacts.normalized_phone_number = calls.normalized_destination_number
+        where calls.source='dialler' and matched_contacts.normalized_phone_number = calls.normalized_destination_number
           and nullif(btrim(matched_contacts.display_name), '') is not null
         order by
           coalesce(matched_contacts.id = calls.contact_id, false) desc,
@@ -942,7 +945,8 @@ export async function getCallDetail(pool: pg.Pool, callId: string): Promise<Call
           matched_contacts.id desc
         limit 1
       ) resolved_contact on true
-      left join agents on agents.id = calls.agent_id
+      left join agents on agents.id = coalesce(calls.agent_id,case when calls.source='maxotel' then
+      (select agent_id from call_offers where call_id=calls.id and kind='inbound' limit 1) end)
       left join users on users.id = agents.user_id
       left join campaigns on campaigns.id = calls.campaign_id
       left join call_pcaps on call_pcaps.call_id = calls.id

@@ -107,6 +107,10 @@ export interface AdmissionEligibility {
   bindingGeneration: string;
   offerId?: string;
 }
+type MaxotelEligibility = Omit<AdmissionEligibility, "campaignId" | "inbound"> & {
+  campaignId: null;
+  inbound: true;
+};
 type InboundDispatchEligibility = Omit<AdmissionEligibility, "campaignId" | "inbound" | "offerId"> & {
   campaignId: null;
   inbound: true;
@@ -150,7 +154,9 @@ export class CallAdmission {
   assertExecutionCall(callId: string) {
     this.assertCall(callId);
   }
-  async eligibility(input: AdmissionEligibility | InboundDispatchEligibility): Promise<EligibilityResult> {
+  async eligibility(
+    input: AdmissionEligibility | InboundDispatchEligibility | MaxotelEligibility
+  ): Promise<EligibilityResult> {
     this.assertAgent(input.agentId);
     if (
       (input.campaignId && !this.resources.campaignIds.includes(input.campaignId.toLowerCase())) ||
@@ -195,7 +201,7 @@ export class CallAdmission {
       const offer = await this.client.query(
         `
         select o.*,c.state as call_state,c.ended_at,c.queue_deadline_at,c.campaign_id,
-          c.queue_exited_at,c.fallback_started_at,
+          c.queue_exited_at,c.fallback_started_at,c.source,
           ${inboundRecipientSql("$3")} as recipient,
           o.deadline_at <= clock_timestamp() as expired,
           c.queue_deadline_at <= clock_timestamp() as queue_expired,
@@ -218,7 +224,9 @@ export class CallAdmission {
       )
         reason = "revision_conflict";
       else if (o.expired) reason = "offer_expired";
-      else if (
+      else if (o.kind === "inbound" && o.source === "maxotel") {
+        if (o.call_state !== "received" || input.campaignId !== null) reason = "offer_closed";
+      } else if (
         o.kind === "inbound" &&
         (o.call_state !== "queued" ||
           o.queue_expired ||
@@ -237,16 +245,24 @@ export class CallAdmission {
         : (
             await this.client.query(
               `
-      select c.id from calls c join campaigns p on p.id=c.campaign_id and p.status='active'
+      select c.id,c.arrived_at from calls c join campaigns p on p.id=c.campaign_id and p.status='active'
       left join inbound_ingress_evidence e on e.call_id=c.id
       where ${waitingInboundSql("$2", "$1")}
-      order by c.arrived_at,c.id`,
+      union all
+      select c.id,c.arrived_at from calls c join call_offers o on o.call_id=c.id
+      where c.source='maxotel' and c.state='received' and c.ended_at is null
+        and o.agent_id=$2 and o.kind='inbound' and o.state='pending' and o.deadline_at>clock_timestamp()
+      order by arrived_at,id`,
               [input.campaignId, input.agentId]
             )
           ).rows.map((r) => r.id);
     return { eligible: !reason, reason, queuedCallIds };
   }
-  async reserve(input: AdmissionEligibility, callId: string, participantId: string | null = null) {
+  async reserve(
+    input: AdmissionEligibility | MaxotelEligibility,
+    callId: string,
+    participantId: string | null = null
+  ) {
     this.assertCall(callId);
     const decision = await this.eligibility(input);
     if (!decision.eligible) throw new AdmissionError(decision.reason!);

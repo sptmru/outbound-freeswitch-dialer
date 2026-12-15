@@ -26,9 +26,10 @@ export async function setManualCallStatus(
       manual_status_locked_at: Date | null;
       outcome: CallOutcome | null;
       state: string;
+      source: string;
     }>(
       `
-        select state, outcome, ended_at, manual_status_locked_at
+        select state, outcome, ended_at, manual_status_locked_at, source
         from calls
         where id = $1
         for update
@@ -41,6 +42,10 @@ export async function setManualCallStatus(
       return { status: "missing" };
     }
 
+    if (call.source === "maxotel") {
+      await client.query("rollback");
+      return { status: "locked" };
+    }
     if (call.manual_status_locked_at) {
       await client.query("rollback");
       if (

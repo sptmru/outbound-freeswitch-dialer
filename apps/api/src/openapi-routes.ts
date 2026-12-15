@@ -1,3 +1,4 @@
+import { manualCallOutcomes } from "@outbound-dialer/shared";
 import type { FastifySchema } from "fastify";
 
 type JsonSchema = Record<string, unknown>;
@@ -128,6 +129,27 @@ for (const [collection, singular, save, list] of [
     errors: [400, 401, 403, 404, 409, 500]
   });
 }
+
+add(
+  "GET",
+  "/admin/maxotel/extensions",
+  "Get MaxoTel extension registration",
+  "Administrator-only live registration status of the configured extensions.",
+  {
+    success: object({
+      enabled: { type: "boolean" },
+      extensions: {
+        type: "array",
+        items: object({
+          extension: { type: "string" },
+          agentId: uuid("Mapped agent identifier"),
+          state: { type: "string", enum: ["registered", "unregistered", "unknown"] }
+        })
+      }
+    }),
+    errors: [401, 403, 500]
+  }
+);
 
 const adminErrors = [400, 401, 403, 500];
 const agentErrors = [400, 401, 403, 500];
@@ -885,7 +907,7 @@ add(
   "Sets the terminal outcome of an owned ended call. The first manual status is immutable and cannot be replaced by later API or FreeSWITCH updates.",
   {
     params: callParams,
-    body: ref("UpdateCallStatusRequest"),
+    body: object({ outcome: { type: "string", enum: [...manualCallOutcomes] } }),
     success: ref("ManualCallStatusResponse"),
     errors: [...agentErrors, 404, 409]
   }

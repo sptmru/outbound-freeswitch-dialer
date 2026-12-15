@@ -974,6 +974,17 @@ test(
         assert.equal(row.inbound_end_reason, null);
         delete row.inbound_context_contact_id;
         delete row.inbound_end_reason;
+        assert.equal(row.source, "dialler");
+        delete row.source;
+        for (const column of [
+          "maxotel_extension",
+          "maxotel_dialog_key",
+          "maxotel_call_key",
+          "maxotel_queue_name"
+        ]) {
+          assert.equal(row[column], null, column);
+          delete row[column];
+        }
       }
       noDialChanges(before, after);
       const canceled = (await db.pool.query("select * from agent_auto_next_intents where id=$1", [old.id]))

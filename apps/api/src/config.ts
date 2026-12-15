@@ -28,6 +28,15 @@ const envSchema = z.object({
     .default("false")
     .transform((v) => v === "true"),
   CALL_EXECUTOR_DATABASE_URL: z.string().url().optional(),
+  MAXOTEL_ENABLED: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((v) => v === "true"),
+  MAXOTEL_AGENT_EXTENSIONS: z.string().default(""),
+  MAXOTEL_TRUSTED_CIDRS: z.string().default(""),
+  MAXOTEL_DID_HEADER: z.string().default(""),
+  MAXOTEL_QUEUE_HEADER: z.string().default(""),
+  MAXOTEL_CALL_ID_HEADER: z.string().default(""),
   FREESWITCH_ESL_HOST: z.string().default("freeswitch"),
   FREESWITCH_INBOUND_CONFIG_ENABLED: z
     .enum(["true", "false"])

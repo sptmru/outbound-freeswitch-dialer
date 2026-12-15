@@ -280,7 +280,13 @@ try {
     "update agent_desk_sessions set sip_username=$2,actor_auth_version=1,verified_endpoint=$3,endpoint_pin=$3,verified_at=clock_timestamp() where id=$1",
     [f.input.deskSessionId, username, `sofia/internal-webrtc/sip:${username}@${phone.address}`]
   );
-  const runtime = inboundConnectionExecutor(f.pool, limited.executor, esl);
+  const connection = inboundConnectionExecutor(f.pool, limited.executor, esl);
+  // A concurrent terminal ESL event can change the admission lock set.
+  // Re-observe the same durable work just as the production recovery loop does.
+  const runtime = {
+    wakeExecutor: (operationId) => recover(() => connection.wakeExecutor(operationId)),
+    reconcile: () => recover(() => connection.reconcile())
+  };
   app = Fastify();
   const httpConfig = {
     ...config,

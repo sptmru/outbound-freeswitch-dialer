@@ -18,7 +18,7 @@ import type {
   InboundQueueConfiguration
 } from "@outbound-dialer/shared";
 import type { AdminOverviewResponse, PublicUser } from "../../types";
-import { ApiError, fetchAdminRecordings, getRecordingAudioUrl } from "../../api";
+import { apiFetch, ApiError, fetchAdminRecordings, getRecordingAudioUrl } from "../../api";
 import { VoicemailUpload } from "../recordings/voicemail-upload";
 import { deleteInbound, loadInbound, saveInbound, type Resources } from "./inbound-api";
 
@@ -138,6 +138,52 @@ const newFlow = (campaignId = ""): FlowDraft => ({
   enabled: true,
   definition: { flowTimeoutMs: 90000, actions: [{ type: "hangup" }] }
 });
+
+function MaxotelRegistrations() {
+  const [status, setStatus] = useState<{
+    enabled: boolean;
+    extensions: { extension: string; state: "registered" | "unregistered" | "unknown" }[];
+  } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  async function check() {
+    setLoading(true);
+    setFailed(false);
+    try {
+      setStatus(await apiFetch<NonNullable<typeof status>>("/admin/maxotel/extensions"));
+    } catch {
+      setStatus(null);
+      setFailed(true);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <section className="panel" aria-label="MaxoTel extension registrations">
+      <button type="button" disabled={loading} onClick={() => void check()}>
+        {loading ? "Checking registrations…" : "Check MaxoTel registrations"}
+      </button>
+      {failed && <p role="alert">Could not check MaxoTel registrations.</p>}
+      {status && !status.enabled && <p role="status">MaxoTel integration is disabled.</p>}
+      {status?.enabled && (
+        <ul aria-label="Extension status">
+          {status.extensions.map(({ extension, state }) => (
+            <li key={extension}>
+              {extension} ·{" "}
+              {state === "registered"
+                ? "Registered"
+                : state === "unregistered"
+                  ? "Unregistered"
+                  : "Status unavailable"}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
 
 export function InboundAdmin(props: {
   admin: AdminOverviewResponse;
@@ -401,6 +447,7 @@ function InboundEditor({
           }}
         />
       )}
+      <MaxotelRegistrations />
       <div className="inbound-layout">
         <section className="panel">
           <h3>Saved {kind}</h3>

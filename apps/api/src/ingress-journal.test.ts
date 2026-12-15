@@ -251,7 +251,7 @@ test("D03 U: initial tagged ingress precedes all generic call lookup/event handl
   const pool = {
     query: async (sql: string) => {
       queries++;
-      assert.equal(sql, "select 1 from inbound_ingress_evidence where call_id=$1");
+      assert.match(sql, /exists\(select 1 from inbound_ingress_evidence where call_id=c.id\)/);
       return { rowCount: 0, rows: [] };
     }
   } as unknown as pg.Pool;

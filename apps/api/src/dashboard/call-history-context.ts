@@ -4,8 +4,9 @@ import type { CallHistoryContext, CallJourney } from "@outbound-dialer/shared";
 // Each scalar subquery preserves one product-call row. Never join all the
 // one-to-many history tables into a call count or a participation duration.
 export const historyContextSql = `jsonb_build_object(
+  'source',calls.source,
   'direction',calls.direction,'did',calls.original_did,'queueId',calls.inbound_queue_id,
-  'queueName',(select name from inbound_queues where id=calls.inbound_queue_id),
+  'queueName',coalesce(calls.maxotel_queue_name,(select name from inbound_queues where id=calls.inbound_queue_id)),
   'callingNumber',calls.calling_number,'calledNumber',calls.called_number,
   'queueWaitMs',case when calls.arrived_at is not null and calls.queue_exited_at is not null
     then greatest(0,extract(epoch from(calls.queue_exited_at-calls.arrived_at))*1000) end,

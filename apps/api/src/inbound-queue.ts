@@ -12,6 +12,7 @@ import { reconcileCoordinatedCallCleanup } from "./call-cleanup.js";
 import { reconcileIngress } from "./inbound-ingress.js";
 import { ingressRequest, type IngressCommand } from "./ingress-agent.js";
 import { ingressUuid } from "./ingress-journal.js";
+import { finalizeMaxotelOffer } from "./maxotel-history.js";
 import { parseFreeSwitchEventTimestamp } from "./call-observability.js";
 
 const safePath = /^\/[A-Za-z0-9_./-]+$/;
@@ -224,104 +225,140 @@ export async function persistInboundQueueEvent(
     headers["outbound-dialer-call-id"] ??
     headers["variable_outbound_dialer_call_id"];
   if (!ingressUuid.test(callId ?? "")) return false;
-  const known = (await pool.query("select 1 from inbound_ingress_evidence where call_id=$1", [callId]))
-    .rowCount;
-  if (!known) return false;
+  const identity = (
+    await pool.query(
+      `select source,(select agent_id from call_offers where call_id=c.id and kind='inbound' limit 1) as offered_agent
+      from calls c where id=$1 and (source='maxotel'
+      or exists(select 1 from inbound_ingress_evidence where call_id=c.id))`,
+      [callId]
+    )
+  ).rows[0];
   const uuid = headers["unique-id"] ?? headers["outbound-dialer-customer-leg-uuid"];
   const event = headers["event-name"];
+  const terminalMaxotelLeg =
+    uuid === callId &&
+    terminalEvents.includes(event) &&
+    event !== "INGRESS_ABSENT" &&
+    headers["variable_outbound_dialer_maxotel_ingress"] === "true";
+  if (!identity && !terminalMaxotelLeg) return false;
+  const maxotel = identity?.source === "maxotel" || terminalMaxotelLeg;
   const db = await pool.connect();
   try {
-    await withCallAdmission(db, { callIds: [callId] }, async (a) => {
-      const call = (await db.query("select * from calls where id=$1", [callId])).rows[0];
-      const leg = (
-        await db.query(
-          "select l.*,p.role from call_legs l join call_participants p on p.id=l.participant_id where l.call_id=$1 and l.freeswitch_uuid=$2",
-          [callId, uuid]
-        )
-      ).rows[0];
-      if (uuid !== callId && !leg) return;
-      if (event === "INGRESS_ABSENT" && !recovered) return;
-      // The bounded journal also returns acknowledged terminal snapshots. They
-      // must not append a new synthetic absence fact on every recovery pass.
-      if (event === "INGRESS_ABSENT" && call.ended_at && leg?.ended_at) return;
-      const customer = uuid === callId;
-      const clean = cleanEvents.includes(event);
-      const at = parseFreeSwitchEventTimestamp(headers) ?? new Date();
-      const ended = terminalEvents.includes(event);
-      const waiting =
-        event === "CUSTOM" && headers["event-subclass"] === "outbound_dialer::inbound_waiting_started";
-      if (waiting) {
-        const fixed = (
+    await withCallAdmission(
+      db,
+      { callIds: [callId], agentIds: maxotel && identity?.offered_agent ? [identity.offered_agent] : [] },
+      async (a) => {
+        const call = (await db.query("select * from calls where id=$1", [callId])).rows[0];
+        if (!call) {
+          if (terminalMaxotelLeg)
+            await db.query(
+              "insert into maxotel_terminal_receipts(leg_uuid) values($1) on conflict do nothing",
+              [callId]
+            );
+          return;
+        }
+        const leg = (
           await db.query(
-            "select 1 from inbound_queue_admissions a join call_operations o on o.id=a.operation_id where a.call_id=$1 and o.id=$2 and o.target_uuid=$3",
-            [callId, headers["outbound-dialer-operation-id"], uuid]
+            "select l.*,p.role from call_legs l join call_participants p on p.id=l.participant_id where l.call_id=$1 and l.freeswitch_uuid=$2",
+            [callId, uuid]
           )
-        ).rowCount;
-        if (!fixed || !customer) return;
-      }
-      await db.query(
-        `insert into call_events(call_id,event_type,state,freeswitch_event_name,freeswitch_event_uuid,customer_leg_uuid,agent_leg_uuid,raw_json)
+        ).rows[0];
+        if ((uuid !== callId || maxotel) && !leg) return;
+        if (maxotel && !["CHANNEL_ANSWER", "CHANNEL_BRIDGE", ...terminalEvents].includes(event)) return;
+        if (event === "INGRESS_ABSENT" && !recovered) return;
+        // The bounded journal also returns acknowledged terminal snapshots. They
+        // must not append a new synthetic absence fact on every recovery pass.
+        if (event === "INGRESS_ABSENT" && call.ended_at && leg?.ended_at) return;
+        const customer = uuid === callId;
+        const clean = cleanEvents.includes(event);
+        const at = parseFreeSwitchEventTimestamp(headers) ?? new Date();
+        const ended = terminalEvents.includes(event);
+        const waiting =
+          event === "CUSTOM" && headers["event-subclass"] === "outbound_dialer::inbound_waiting_started";
+        if (waiting) {
+          const fixed = (
+            await db.query(
+              "select 1 from inbound_queue_admissions a join call_operations o on o.id=a.operation_id where a.call_id=$1 and o.id=$2 and o.target_uuid=$3",
+              [callId, headers["outbound-dialer-operation-id"], uuid]
+            )
+          ).rowCount;
+          if (!fixed || !customer) return;
+        }
+        await db.query(
+          `insert into call_events(call_id,event_type,state,freeswitch_event_name,freeswitch_event_uuid,customer_leg_uuid,agent_leg_uuid,raw_json)
         values($1,$2,$3,$4,$5,$6,$7,$8) on conflict do nothing`,
-        [
-          callId,
-          waiting ? "inbound_waiting_started" : `inbound_${event.toLowerCase()}`,
-          call.state,
-          event,
-          headers["event-uuid"] ?? null,
-          customer ? uuid : null,
-          customer ? null : uuid,
-          { headers, body }
-        ]
-      );
-      if (clean && leg) {
-        await db.query(
-          "update call_legs set state='ended',ended_at=coalesce(ended_at,greatest(started_at,$2)) where id=$1",
-          [leg.id, at]
+          [
+            callId,
+            waiting ? "inbound_waiting_started" : `inbound_${event.toLowerCase()}`,
+            call.state,
+            event,
+            headers["event-uuid"] ?? null,
+            customer ? uuid : null,
+            customer ? null : uuid,
+            maxotel
+              ? {
+                  cause: headers["hangup-cause"],
+                  peerLegUuid: headers["other-leg-unique-id"],
+                  disposition: headers["variable_sip_hangup_disposition"]
+                }
+              : { headers, body }
+          ]
         );
-        await db.query(
-          "update call_participants set left_at=coalesce(left_at,greatest(joined_at,$2)),end_reason=coalesce(end_reason,$3) where id=$1",
-          [leg.participant_id, at, headers["hangup-cause"] ?? event]
-        );
-      }
-      if (!call.ended_at) {
-        if (!customer && leg && event === "CHANNEL_ANSWER")
+        if (clean && leg) {
           await db.query(
-            "update call_legs set state='answered',answered_at=coalesce(answered_at,$2) where id=$1 and ended_at is null",
+            "update call_legs set state='ended',ended_at=coalesce(ended_at,greatest(started_at,$2)) where id=$1",
             [leg.id, at]
           );
-        if (customer && event === "CHANNEL_ANSWER") {
           await db.query(
-            "update calls set pstn_answered_at=coalesce(pstn_answered_at,greatest(arrived_at,$2)),answered_at=coalesce(answered_at,greatest(arrived_at,$2)) where id=$1",
-            [callId, at]
+            "update call_participants set left_at=coalesce(left_at,greatest(joined_at,$2)),end_reason=coalesce(end_reason,$3) where id=$1",
+            [leg.participant_id, at, headers["hangup-cause"] ?? event]
           );
-          if (leg) {
+        }
+        if (!call.ended_at) {
+          if (!customer && leg && event === "CHANNEL_ANSWER")
             await db.query(
               "update call_legs set state='answered',answered_at=coalesce(answered_at,$2) where id=$1 and ended_at is null",
               [leg.id, at]
             );
+          if (customer && event === "CHANNEL_ANSWER") {
             await db.query(
-              `update call_participants set connected_at=coalesce(connected_at,greatest(joined_at,$2))
-               where id=$1 and role='customer' and left_at is null`,
-              [leg.participant_id, call.pstn_answered_at ?? at]
+              "update calls set pstn_answered_at=coalesce(pstn_answered_at,greatest(arrived_at,$2)),answered_at=coalesce(answered_at,greatest(arrived_at,$2)) where id=$1",
+              [callId, at]
             );
+            if (leg) {
+              await db.query(
+                "update call_legs set state='answered',answered_at=coalesce(answered_at,$2) where id=$1 and ended_at is null",
+                [leg.id, at]
+              );
+              await db.query(
+                `update call_participants set connected_at=coalesce(connected_at,greatest(joined_at,$2))
+               where id=$1 and role='customer' and left_at is null`,
+                [leg.participant_id, call.pstn_answered_at ?? at]
+              );
+            }
           }
-        }
-        if (event === "CHANNEL_BRIDGE" && call.fallback_started_at) {
-          await db.query(
-            `update call_participants p set connected_at=coalesce(connected_at,greatest(joined_at,$4))
+          if (event === "CHANNEL_BRIDGE" && call.fallback_started_at) {
+            await db.query(
+              `update call_participants p set connected_at=coalesce(connected_at,greatest(joined_at,$4))
             from call_legs l,call_operations o where p.id=l.participant_id and p.call_id=$1 and p.role='external'
             and o.call_id=p.call_id and o.command_kind='forward_external' and o.request->>'legId'=l.id::text
             and exists(select 1 from call_execution_attempts where operation_id=o.id)
             and (($2::text=$1::text and l.freeswitch_uuid=$3) or ($3::text=$1::text and l.freeswitch_uuid=$2))
             and p.left_at is null and l.ended_at is null`,
-            [callId, uuid, headers["other-leg-unique-id"] ?? null, at]
-          );
-        }
-        if (event === "CHANNEL_BRIDGE" && call.state === "connecting") {
-          const peer = headers["other-leg-unique-id"];
-          const winner = (
-            await db.query(
-              `select p.id,p.agent_id,p.slot_reservation_id,p.slot_generation from call_participants p join call_legs l on l.participant_id=p.id
+              [callId, uuid, headers["other-leg-unique-id"] ?? null, at]
+            );
+          }
+          if (event === "CHANNEL_BRIDGE" && call.state === "connecting") {
+            const peer =
+              headers["other-leg-unique-id"] ??
+              (maxotel
+                ? headers["bridge-a-unique-id"] === uuid
+                  ? headers["bridge-b-unique-id"]
+                  : headers["bridge-a-unique-id"]
+                : undefined);
+            const winner = (
+              await db.query(
+                `select p.id,p.agent_id,p.slot_reservation_id,p.slot_generation from call_participants p join call_legs l on l.participant_id=p.id
             join agent_call_slots s on s.participant_id=p.id and s.call_id=p.call_id and s.agent_id=p.agent_id
               and s.reservation_id=p.slot_reservation_id and s.generation=p.slot_generation
             join call_offers o on o.call_id=p.call_id and o.agent_id=p.agent_id and o.state='accepted'
@@ -334,106 +371,116 @@ export async function persistInboundQueueEvent(
                   and (not exists(select 1 from inbound_connection_attempts where call_id=$1)
                     or exists(select 1 from inbound_connection_attempts i where i.call_id=$1 and i.participant_id=p.id
                       and i.bridge_operation_id=x.id and i.settled_at is null)))`,
-              [callId, uuid, peer ?? null, call.agent_id]
-            )
-          ).rows[0];
-          if (winner) {
-            await db.query(
-              "update calls set state='agent_connected',agent_id=$2,agent_connected_at=greatest(arrived_at,$3),queue_exited_at=coalesce(queue_exited_at,$3) where id=$1",
-              [callId, winner.agent_id, at]
+                [callId, uuid, peer ?? null, call.agent_id]
+              )
+            ).rows[0];
+            if (winner) {
+              await db.query(
+                `update calls set state='agent_connected',agent_id=$2,agent_connected_at=greatest(arrived_at,pstn_answered_at,$3),
+                started_at=case when source='maxotel' then coalesce(started_at,$3) else started_at end,
+                queue_exited_at=case when source='dialler' then coalesce(queue_exited_at,$3) else queue_exited_at end where id=$1`,
+                [callId, winner.agent_id, at]
+              );
+              await db.query(
+                "update call_participants set connected_at=coalesce(connected_at,greatest(joined_at,$2)) where id=$1",
+                [winner.id, at]
+              );
+              await a.transition(
+                {
+                  agentId: winner.agent_id,
+                  callId,
+                  reservationId: winner.slot_reservation_id,
+                  generation: winner.slot_generation
+                },
+                "active"
+              );
+            }
+          }
+          if (customer && ended && maxotel) {
+            // Sofia may set the SIP hangup disposition after CHANNEL_HANGUP.
+            if (!call.agent_connected_at || clean) await finalizeMaxotelOffer(db, call, at, event, headers);
+          } else if (customer && ended) {
+            const admitted = Boolean(
+              (await db.query("select 1 from inbound_queue_admissions where call_id=$1", [callId])).rowCount
             );
+            const canceled = headers["hangup-cause"] === "ORIGINATOR_CANCEL";
+            const fallbackHangup = call.fallback_started_at
+              ? (
+                  await db.query(
+                    `select o.request->>'reason' as reason from call_operations o join call_execution_attempts a on a.operation_id=o.id where o.call_id=$1 and o.command_kind='hangup' and o.request->>'inboundFallback'='true' order by o.created_at desc limit 1`,
+                    [callId]
+                  )
+                ).rows[0]
+              : null;
+            const fallbackReason = call.fallback_started_at
+              ? headers["variable_sip_hangup_disposition"] === "recv_bye" || canceled
+                ? "caller_hung_up_during_fallback"
+                : headers["hangup-cause"] === "ALLOTTED_TIMEOUT"
+                  ? "no_answer_deadline"
+                  : fallbackHangup
+                    ? `no_answer_${fallbackHangup.reason}`
+                    : "caller_hung_up_during_fallback"
+              : null;
+            const external = (
+              await db.query(
+                "select connected_at,left_at from call_participants where call_id=$1 and role='external' order by created_at limit 1",
+                [callId]
+              )
+            ).rows[0];
+            const transferFailure = (
+              await db.query(
+                `select 1 from call_operations o join call_execution_attempts a on a.operation_id=o.id
+            where o.call_id=$1 and o.target_uuid::text=$2 and o.request->>'transferOfferAcceptance'='true'
+              and o.request->>'transferAction'='cleanup_customer' limit 1`,
+                [callId, uuid]
+              )
+            ).rowCount;
+            const reason =
+              event === "INGRESS_ABSENT"
+                ? "channel_absent_on_recovery"
+                : transferFailure
+                  ? "transfer_switch_failed"
+                  : external?.connected_at
+                    ? "external_forward_completed"
+                    : external && !external.left_at
+                      ? "caller_hung_up_during_forwarding"
+                      : (fallbackReason ??
+                        (headers["hangup-cause"] === "ALLOTTED_TIMEOUT" && !call.agent_connected_at
+                          ? "queue_timeout"
+                          : call.agent_connected_at
+                            ? "customer_hung_up"
+                            : admitted
+                              ? canceled
+                                ? "caller_canceled_in_queue"
+                                : "caller_abandoned_queue"
+                              : canceled
+                                ? "caller_canceled_before_admission"
+                                : "caller_hung_up_before_admission"));
             await db.query(
-              "update call_participants set connected_at=coalesce(connected_at,greatest(joined_at,$2)) where id=$1",
-              [winner.id, at]
-            );
-            await a.transition(
-              {
-                agentId: winner.agent_id,
+              "update calls set state=$2,outcome=case when $4 in ('transfer_switch_failed','channel_absent_on_recovery') then 'failed' when $4='external_forward_completed' then 'answered' when $4='queue_timeout' or $4 like 'no_answer_%' then 'not_answered' else 'customer_hung_up' end,ended_at=greatest(arrived_at,$3),queue_exited_at=coalesce(queue_exited_at,greatest(arrived_at,$3)),inbound_end_reason=$4,terminal_event_name=$5,terminal_source=case when $4='channel_absent_on_recovery' then 'lifecycle_recovery' else 'inbound_customer' end,updated_at=clock_timestamp() where id=$1",
+              [
                 callId,
-                reservationId: winner.slot_reservation_id,
-                generation: winner.slot_generation
-              },
-              "active"
+                event === "INGRESS_ABSENT" || transferFailure
+                  ? "failed"
+                  : canceled
+                    ? "canceled"
+                    : "completed",
+                at,
+                reason,
+                event
+              ]
             );
           }
         }
-        if (customer && ended) {
-          const admitted = Boolean(
-            (await db.query("select 1 from inbound_queue_admissions where call_id=$1", [callId])).rowCount
-          );
-          const canceled = headers["hangup-cause"] === "ORIGINATOR_CANCEL";
-          const fallbackHangup = call.fallback_started_at
-            ? (
-                await db.query(
-                  `select o.request->>'reason' as reason from call_operations o join call_execution_attempts a on a.operation_id=o.id where o.call_id=$1 and o.command_kind='hangup' and o.request->>'inboundFallback'='true' order by o.created_at desc limit 1`,
-                  [callId]
-                )
-              ).rows[0]
-            : null;
-          const fallbackReason = call.fallback_started_at
-            ? headers["variable_sip_hangup_disposition"] === "recv_bye" || canceled
-              ? "caller_hung_up_during_fallback"
-              : headers["hangup-cause"] === "ALLOTTED_TIMEOUT"
-                ? "no_answer_deadline"
-                : fallbackHangup
-                  ? `no_answer_${fallbackHangup.reason}`
-                  : "caller_hung_up_during_fallback"
-            : null;
-          const external = (
-            await db.query(
-              "select connected_at,left_at from call_participants where call_id=$1 and role='external' order by created_at limit 1",
-              [callId]
-            )
-          ).rows[0];
-          const transferFailure = (
-            await db.query(
-              `select 1 from call_operations o join call_execution_attempts a on a.operation_id=o.id
-            where o.call_id=$1 and o.target_uuid::text=$2 and o.request->>'transferOfferAcceptance'='true'
-              and o.request->>'transferAction'='cleanup_customer' limit 1`,
-              [callId, uuid]
-            )
-          ).rowCount;
-          const reason =
-            event === "INGRESS_ABSENT"
-              ? "channel_absent_on_recovery"
-              : transferFailure
-                ? "transfer_switch_failed"
-                : external?.connected_at
-                  ? "external_forward_completed"
-                  : external && !external.left_at
-                    ? "caller_hung_up_during_forwarding"
-                    : (fallbackReason ??
-                      (headers["hangup-cause"] === "ALLOTTED_TIMEOUT" && !call.agent_connected_at
-                        ? "queue_timeout"
-                        : call.agent_connected_at
-                          ? "customer_hung_up"
-                          : admitted
-                            ? canceled
-                              ? "caller_canceled_in_queue"
-                              : "caller_abandoned_queue"
-                            : canceled
-                              ? "caller_canceled_before_admission"
-                              : "caller_hung_up_before_admission"));
+        if (ended && customer)
           await db.query(
-            "update calls set state=$2,outcome=case when $4 in ('transfer_switch_failed','channel_absent_on_recovery') then 'failed' when $4='external_forward_completed' then 'answered' when $4='queue_timeout' or $4 like 'no_answer_%' then 'not_answered' else 'customer_hung_up' end,ended_at=greatest(arrived_at,$3),queue_exited_at=coalesce(queue_exited_at,greatest(arrived_at,$3)),inbound_end_reason=$4,terminal_event_name=$5,terminal_source=case when $4='channel_absent_on_recovery' then 'lifecycle_recovery' else 'inbound_customer' end,updated_at=clock_timestamp() where id=$1",
-            [
-              callId,
-              event === "INGRESS_ABSENT" || transferFailure ? "failed" : canceled ? "canceled" : "completed",
-              at,
-              reason,
-              event
-            ]
-          );
-        }
-      }
-      if (ended && customer)
-        await db.query(
-          `update call_operations set state='canceled',resolved_at=clock_timestamp(),resolution_evidence='customer terminal before waiting sender started'
+            `update call_operations set state='canceled',resolved_at=clock_timestamp(),resolution_evidence='customer terminal before waiting sender started'
         where call_id=$1 and request->>'inboundWaiting'='true' and state='pending'
         and not exists(select 1 from call_execution_attempts where operation_id=call_operations.id)`,
-          [callId]
-        );
-    });
+            [callId]
+          );
+      }
+    );
   } finally {
     db.release();
   }
