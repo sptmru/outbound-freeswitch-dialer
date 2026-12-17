@@ -263,44 +263,47 @@ rm -f "$CONFIG_DIR/sip_profiles/external/${legacy_name}-gateway.xml"
 
 maxotel_gateways="$CONFIG_DIR/sip_profiles/external/maxotel-extensions.xml"
 maxotel_dialplan="$CONFIG_DIR/dialplan/maxotel-ingress.xml"
+switch_log_dir="$LOG_DIR"
 case "${MAXOTEL_ENABLED:-false}" in
   true)
     required MAXOTEL_SIP_PROXY
     required MAXOTEL_TRUSTED_CIDRS
-    required MAXOTEL_CREDENTIALS_FILE
-    umask 077
-    {
-      printf '%s\n' '<include>'
-      seen_extensions=" "
-      while IFS='|' read -r extension username password || [ -n "${extension:-}" ]; do
-        case "$extension" in
-          ''|*[!0-9]*) echo "Invalid MaxoTel credential row" >&2; exit 1;;
-        esac
-        case "$seen_extensions" in
-          *" $extension "*) echo "Duplicate MaxoTel extension" >&2; exit 1;;
-        esac
-        if [ "${#extension}" -gt 12 ] || [ -z "$username" ] || [ -z "$password" ]; then
-          echo "Invalid MaxoTel credential row" >&2
-          exit 1
-        fi
-        seen_extensions="$seen_extensions$extension "
-        sed -e "s|__EXTENSION__|$extension|g" \
-          -e "s|__USERNAME__|$(escape_xml_for_sed "$username")|g" \
-          -e "s|__PASSWORD__|$(escape_xml_for_sed "$password")|g" \
-          -e "s|__PROXY__|$(escape_xml_for_sed "$MAXOTEL_SIP_PROXY")|g" \
-          "$TEMPLATE_DIR/sip_profiles/external/maxotel-extension.xml.tpl"
-      done < "$MAXOTEL_CREDENTIALS_FILE"
-      if [ "$seen_extensions" = " " ]; then
-        echo "MaxoTel requires an extension credential row" >&2
-        exit 1
-      fi
-      printf '%s\n' '</include>'
-    } > "$maxotel_gateways.tmp"
-    chmod 600 "$maxotel_gateways.tmp"
-    mv "$maxotel_gateways.tmp" "$maxotel_gateways"
-    umask 022
+    switch_log_dir="${FREESWITCH_PRIVATE_XML_DIR:-/run/freeswitch-xml}"
+    mkdir -p "$switch_log_dir"
+    chmod 700 "$switch_log_dir"
+    # FreeSWITCH writes its preprocessed XML under -log. Stream the ordinary
+    # logfile to its existing location and keep the expanded XML on tmpfs.
+    rm -f "$LOG_DIR/freeswitch.xml.fsxml" "$LOG_DIR/freeswitch.xml.fsxml.tmp" "$maxotel_gateways.tmp"
+    logfile="$(escape_xml_for_sed "$LOG_DIR/freeswitch.log")"
+    sed -i "s|<!--<param name=\"logfile\" value=\"[^\"]*\"/>-->|<param name=\"logfile\" value=\"$logfile\"/>|" \
+      "$CONFIG_DIR/autoload_configs/logfile.conf.xml"
+    # Enforce silent SIP tracing for the external profile that carries REGISTER.
+    sed -i -E 's/(name="sip-(trace|capture)" value=")[^"]*/\1no/' "$CONFIG_DIR/sip_profiles/external.xml"
+    case "${MAXOTEL_PROVISIONING:-legacy}" in
+      legacy)
+        required MAXOTEL_CREDENTIALS_FILE
+        (
+          umask 077
+          if ! awk -f "$TEMPLATE_DIR/sip_profiles/external/render-maxotel-legacy.awk" \
+            < "$MAXOTEL_CREDENTIALS_FILE" > "$switch_log_dir/maxotel-legacy.xml.tmp"; then
+            rm -f "$switch_log_dir/maxotel-legacy.xml.tmp"
+            echo "Invalid MaxoTel credential file" >&2
+            exit 1
+          fi
+          mv "$switch_log_dir/maxotel-legacy.xml.tmp" "$switch_log_dir/maxotel-legacy.xml"
+        )
+        include="$switch_log_dir/maxotel-legacy.xml"
+        ;;
+      managed)
+        rm -f "$switch_log_dir/maxotel-legacy.xml" "$switch_log_dir/maxotel-legacy.xml.tmp"
+        include="${MAXOTEL_GATEWAY_DIR:-/run/maxotel-gateways}/gateways.xml"
+        ;;
+      *) echo "MAXOTEL_PROVISIONING must be legacy or managed" >&2; exit 1;;
+    esac
+    printf '<include>\n  <X-PRE-PROCESS cmd="include" data="%s"/>\n</include>\n' "$include" > "$maxotel_gateways"
     cp "$TEMPLATE_DIR/dialplan/maxotel-ingress.xml.tpl" "$maxotel_dialplan"
     cp "$TEMPLATE_DIR/inbound/maxotel-ingress.lua" "$CONFIG_DIR/scripts/maxotel-ingress.lua"
+    umask 077
     ;;
   false) rm -f "$maxotel_gateways" "$maxotel_gateways.tmp" "$maxotel_dialplan";;
   *) echo "MAXOTEL_ENABLED must be true or false" >&2; exit 1;;
@@ -311,4 +314,4 @@ if [ "${FREESWITCH_RENDER_ONLY:-false}" = "true" ]; then
   exit 0
 fi
 
-exec freeswitch -nonat -nf -conf "$CONFIG_DIR" -log "$LOG_DIR" -db "$DB_DIR"
+exec freeswitch -nonat -nf -conf "$CONFIG_DIR" -log "$switch_log_dir" -db "$DB_DIR"

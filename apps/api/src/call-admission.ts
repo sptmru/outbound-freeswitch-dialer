@@ -323,6 +323,7 @@ export async function withCallAdmission<T>(
   input: AdmissionResources & {
     startsCall?: boolean;
     newOutboundCall?: boolean;
+    respectDeploymentDrain?: boolean;
     allowPausedReplay?: boolean;
   },
   work: (admission: CallAdmission) => Promise<T>
@@ -335,7 +336,7 @@ export async function withCallAdmission<T>(
     await client.query("set local statement_timeout='500ms'");
     await client.query("set local idle_in_transaction_session_timeout='1000ms'");
     let startPaused = false;
-    if (input.startsCall || input.newOutboundCall) {
+    if (input.startsCall || input.newOutboundCall || input.respectDeploymentDrain) {
       await client.query(
         "insert into system_settings(key,value_json) values('ops.call_start_paused','false') on conflict(key) do nothing"
       );
@@ -343,7 +344,7 @@ export async function withCallAdmission<T>(
         "select value_json='true'::jsonb as paused from system_settings where key='ops.call_start_paused' for share"
       );
       startPaused = Boolean(maintenance.rows[0]?.paused);
-      if (input.newOutboundCall) {
+      if (input.newOutboundCall || input.respectDeploymentDrain) {
         await client.query(
           "insert into system_settings(key,value_json) values('ops.call_deploy_draining','false') on conflict(key) do nothing"
         );

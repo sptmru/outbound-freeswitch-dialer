@@ -1130,3 +1130,4 @@ export interface ServiceInviteRequest {
 export interface ServiceInviteResponse extends ServiceInviteRequest {
   authorized: true;
 }
+export * from "./maxotel.js";

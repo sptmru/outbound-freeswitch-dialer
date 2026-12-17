@@ -147,6 +147,21 @@ remain separate.
 - `ODBACKUP2` authenticated AES-256-GCM backups, optional S3 upload, verification, freshness metrics, guarded transactional restore, recordings snapshot, and smoke test.
 - Agent/admin guides, deployment/backup/incident/PCAP runbooks, limitations, and acceptance checklist.
 
+### MaxoTel Hosted PBX administration
+
+The extension list and actions are under **Inbound routing → MaxoTel Hosted
+PBX**. Managed provisioning stores the configuration and encrypted passwords
+in PostgreSQL and applies extension changes with targeted Sofia commands.
+The legacy deployment remains selectable, with an explicit one-time import.
+The [administrator guide](maxotel-extension-administration.md) and
+[deployment runbook](runbooks/maxotel-extension-management.md) cover the two
+operator workflows.
+
+Live staging acceptance of the earlier legacy registration route is recorded
+in [staging PR #21](https://github.com/sptmru/outbound-freeswitch-dialer/pull/21).
+The managed-mode cutover, new Contact format and customer rollout each
+require acceptance on the authorized provider route.
+
 ## Remaining Work Before Production Acceptance
 
 ### P0 — External Decisions And Live Telephony

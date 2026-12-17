@@ -34,6 +34,7 @@ const commands = [
       "apps/api/dist-test/inbound-dispatcher.integration.test.js",
       "apps/api/dist-test/inbound-acceptance.integration.test.js",
       "apps/api/dist-test/maxotel-ingress.integration.test.js",
+      "apps/api/dist-test/maxotel-extensions.integration.test.js",
       "apps/api/dist-test/transfer-offers.integration.test.js",
       "apps/api/dist-test/transfer-connection.integration.test.js",
       "apps/api/dist-test/post-transfer.integration.test.js",

@@ -130,26 +130,110 @@ for (const [collection, singular, save, list] of [
   });
 }
 
+const maxotelPath = "/admin/maxotel/extensions";
+const maxotelAgent = object({
+  id: uuid("agents.id"),
+  userId: uuid("users.id"),
+  name: { type: "string" },
+  email: { type: "string" },
+  active: { type: "boolean" }
+});
+const maxotelNumber = { type: "string", pattern: "^[0-9]{1,12}$" };
+const maxotelState = { type: "string", enum: ["registered", "unregistered", "unknown"] };
+const maxotelRevision = { type: "integer", minimum: 1 };
+const maxotelKey = uuid("Idempotency key. Keep it when retrying the same request.");
+const maxotelMutation = { idempotencyKey: maxotelKey, expectedRevision: maxotelRevision };
+const maxotelCredentials = {
+  agentId: uuid("Assigned agents.id"),
+  sipUsername: { type: "string", minLength: 1, maxLength: 128 },
+  sipPassword: { type: "string", maxLength: 256, writeOnly: true },
+  enabled: { type: "boolean" }
+};
+
 add(
   "GET",
-  "/admin/maxotel/extensions",
-  "Get MaxoTel extension registration",
-  "Administrator-only live registration status of the configured extensions.",
+  maxotelPath,
+  "Get MaxoTel extensions",
+  "Administrator-only extension assignments and observed FreeSWITCH registration. Managed settings and registration have independent lifecycles.",
   {
     success: object({
       enabled: { type: "boolean" },
+      mode: { type: "string", enum: ["disabled", "legacy", "managed"] },
+      limit: { type: "integer" },
+      agents: { type: "array", items: maxotelAgent },
       extensions: {
         type: "array",
-        items: object({
-          extension: { type: "string" },
-          agentId: uuid("Mapped agent identifier"),
-          state: { type: "string", enum: ["registered", "unregistered", "unknown"] }
-        })
+        items: object(
+          {
+            extension: maxotelNumber,
+            agentId: { ...uuid("Assigned agents.id"), nullable: true },
+            state: maxotelState,
+            agent: { ...maxotelAgent, nullable: true },
+            id: uuid("Managed extension record"),
+            sipUsername: { type: "string" },
+            enabled: { type: "boolean" },
+            deleting: { type: "boolean" },
+            revision: maxotelRevision,
+            appliedRevision: { ...maxotelRevision, nullable: true },
+            applyState: { type: "string", enum: ["pending", "deferred", "applied", "error"] },
+            checkedAt: { ...dateTime("Latest switch observation"), nullable: true },
+            diagnostic: {
+              type: "string",
+              nullable: true,
+              enum: [
+                "switch_unavailable",
+                "configuration_failed",
+                "registration_failed",
+                "registration_pending",
+                "active_call",
+                null
+              ]
+            }
+          },
+          ["extension", "agentId", "state"]
+        )
       }
     }),
     errors: [401, 403, 500]
   }
 );
+
+for (const [method, suffix, title, body] of [
+  [
+    "POST",
+    "",
+    "Add MaxoTel extension",
+    object({
+      ...maxotelCredentials,
+      sipPassword: { ...maxotelCredentials.sipPassword, minLength: 1 },
+      extension: maxotelNumber,
+      idempotencyKey: maxotelKey
+    })
+  ],
+  [
+    "PATCH",
+    "/:id",
+    "Edit, enable or disable MaxoTel extension",
+    object({ ...maxotelMutation, ...maxotelCredentials }, Object.keys(maxotelMutation))
+  ],
+  ["DELETE", "/:id", "Delete MaxoTel extension", object(maxotelMutation)],
+  ["POST", "/:id/check", "Check MaxoTel registration", object(maxotelMutation)],
+  ["POST", "/:id/reregister", "Re-register MaxoTel extension", object(maxotelMutation)]
+] as const) {
+  add(
+    method,
+    maxotelPath + suffix,
+    title,
+    "Administrator-only managed configuration. Poll the extension list for the apply result and SIP registration. An omitted or empty password on edit preserves the current secret.",
+    {
+      ...(suffix ? { params: params("id", "MaxoTel extension record") } : {}),
+      body,
+      success: object({ id: uuid("MaxoTel extension record"), revision: maxotelRevision }),
+      successStatus: suffix ? 202 : 201,
+      errors: [400, 401, 403, 404, 409, 500, 503]
+    }
+  );
+}
 
 const adminErrors = [400, 401, 403, 500];
 const agentErrors = [400, 401, 403, 500];

@@ -88,6 +88,9 @@ async function fixture() {
     did: null,
     queue: null,
     extension: "101",
+    gateway: undefined,
+    receivedAt: Date.now(),
+    alive: true,
     agentId: f.agentId
   });
   const offer = (callId: string) => one("select * from call_offers where call_id=$1", [callId]);

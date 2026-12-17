@@ -3,7 +3,9 @@
 ## Status
 
 Inbound routing ownership accepted on 2026-12-11. The pilot design is recorded
-below. Provider acceptance is pending.
+below. Staging PR #21 verified the legacy-provisioned Ring All route for
+extensions 802 and 804. The managed-provisioning cutover has its own acceptance
+in the [extension management runbook](../runbooks/maxotel-extension-management.md).
 
 ## Decision
 
@@ -17,7 +19,10 @@ For the pilot, FreeSWITCH registers the dedicated MaxoTel extensions using
 server-owned credentials, subject to MaxoTel supporting this configuration on
 the customer plan. Agent Desk keeps its existing FreeSWITCH connection. The
 Dialler uses the same server-side agent availability rules and interactive call
-slot for MaxoTel offers and Dialler calls.
+slot for MaxoTel offers and Dialler calls. Managed provisioning keeps each
+assignment and encrypted SIP password in PostgreSQL. FreeSWITCH applies changes
+to individual gateways on the existing external Sofia profile. The existing
+browser media endpoint and MaxoTel routing ownership continue to apply.
 
 ## Rationale
 

@@ -7,6 +7,7 @@ import { enqueueCallCommand } from "./call-executor.js";
 import { requestFingerprint } from "./call-coordination-contracts.js";
 import { withOfferRecipient } from "./inbound-dispatcher.js";
 import type { DeskActor } from "./desk-sessions.js";
+import { maxotelAssignedAgent } from "./maxotel-extensions.js";
 
 export const inboundConnectionPolicy = Object.freeze({
   connectMs: serviceInviteTiming.connectionTimeoutMs,
@@ -93,6 +94,16 @@ export async function acceptInboundOffer(
           [found.call_id, inboundConnectionPolicy.connectMs]
         )
       ).rows[0];
+      if (
+        call.maxotel_gateway &&
+        (await maxotelAssignedAgent(
+          db,
+          call.maxotel_extension,
+          call.maxotel_gateway,
+          call.arrived_at.getTime()
+        )) !== actor.agentId
+      )
+        return { conflict: "offer_closed" };
       const eligibility = {
         agentId: actor.agentId,
         userId: actor.userId,

@@ -52,6 +52,15 @@ This document is the current product and operational contract. Items described a
 - Persist subscribed ESL events in arrival order through a bounded queue. Retry transient database failures with backoff; if the queue fills, disconnect/reconnect the listener and raise an observable overflow rather than silently discarding backlog.
 - Reconcile unfinished database calls with FreeSWITCH `uuid_exists` after ESL subscription/reconnect and periodically. Missing calls are closed, orphaned agent legs are released when possible, and active voicemail playback is recovered or finalized.
 
+### MaxoTel Hosted PBX
+
+The Dialler administrator can connect, reassign, disable and remove an
+existing dedicated MaxoTel extension through the web interface. FreeSWITCH
+registers it and reports the observed SIP state. MaxoTel owns its queue, IVR,
+business hours and voicemail. Updates to individual extensions preserve
+accepted calls and share the existing agent eligibility and offer lifecycle.
+[Administrator guide](maxotel-extension-administration.md)
+
 ## Live Call Supervision
 
 - Active admins can list currently bridged agent/customer calls and start one supervisor session at a time. Monitoring always starts in server-enforced `listen` mode with browser microphone capture disabled.

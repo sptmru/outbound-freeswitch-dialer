@@ -52,8 +52,12 @@ export class LockedConfigurationWriter {
       })
     );
   }
-  static async acquire(directory: string): Promise<LockedConfigurationWriter | null> {
-    await mkdir(join(directory, "inbound"), { recursive: true });
+  static async acquire(
+    directory: string,
+    scope: "inbound" | "maxotel" = "inbound"
+  ): Promise<LockedConfigurationWriter | null> {
+    const lockDirectory = scope === "maxotel" ? directory : join(directory, "inbound");
+    await mkdir(lockDirectory, { recursive: true });
     const child = spawn(
       "flock",
       [
@@ -61,10 +65,11 @@ export class LockedConfigurationWriter {
         "-E",
         "75",
         "-F",
-        join(directory, "inbound", "publisher.lock"),
+        join(lockDirectory, "publisher.lock"),
         process.execPath,
         fileURLToPath(new URL("./inbound-config-writer.js", import.meta.url)),
-        directory
+        directory,
+        scope
       ],
       { stdio: ["pipe", "pipe", "pipe"] }
     );

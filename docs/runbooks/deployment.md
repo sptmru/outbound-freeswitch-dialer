@@ -166,6 +166,13 @@ docker compose --env-file .env -f infra/docker/docker-compose.yml exec -T postgr
 
 After stage 2, rollback is allowed only to a dual-read image. Never roll back to a pre-dual-read/v1-only image. Rotate `JWT_SECRET` separately only after the database has no `v1` rows and the rollback target reads `v2` with the same independent key.
 
+## MaxoTel Hosted PBX provisioning
+
+Use the [MaxoTel extension management runbook](maxotel-extension-management.md)
+for fresh installation, the explicit legacy import and managed-mode cutover.
+Normal administrative extension changes apply while the services are running.
+Deployment changes use this runbook's normal drain and verified backup.
+
 ## Application Rollback
 
 Rollback reuses the previous SHA-tagged API/web/proxy/FreeSWITCH images and does not build or reverse migrations.

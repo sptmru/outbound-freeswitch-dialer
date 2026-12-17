@@ -5,11 +5,11 @@ import { createInterface } from "node:readline";
 import { resolve, join } from "node:path";
 import { atomicConfigurationWrite } from "./configuration-files.js";
 const directory = process.argv[2];
-const allowed = new Set(
-  [join(directory, "dialplan", "public", "00-inbound.xml"), join(directory, "inbound", "last-good.xml")].map(
-    (p) => resolve(p)
-  )
-);
+const paths =
+  process.argv[3] === "maxotel"
+    ? [join(directory, "gateways.xml")]
+    : [join(directory, "dialplan", "public", "00-inbound.xml"), join(directory, "inbound", "last-good.xml")];
+const allowed = new Set(paths.map((path) => resolve(path)));
 const input = createInterface({ input: process.stdin });
 let work = Promise.resolve();
 input.on("line", (line) => {

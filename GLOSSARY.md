@@ -12,7 +12,9 @@ The Dialler workspace where agents place and answer calls.
 **MaxoTel agent extension**
 
 The dedicated SIP extension in MaxoTel Hosted PBX assigned to one Dialler agent
-for inbound calls routed by MaxoTel.
+for inbound calls routed by MaxoTel. In managed mode, the Dialler administrator
+assigns and enables it in **Inbound routing → MaxoTel Hosted PBX**. Its SIP
+registration is observed separately from the saved assignment.
 
 **Dialler inbound queue**
 

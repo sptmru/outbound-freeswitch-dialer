@@ -4,6 +4,7 @@ import type { AdminOverviewResponse } from "../../types";
 import { UsersPanel } from "./users-panel";
 
 const apiMocks = vi.hoisted(() => ({
+  apiFetch: vi.fn(),
   createUser: vi.fn(),
   fetchAdminUsers: vi.fn(),
   updateUser: vi.fn()
@@ -24,6 +25,13 @@ describe("UsersPanel", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    apiMocks.apiFetch.mockResolvedValue({
+      enabled: false,
+      mode: "disabled",
+      limit: 40,
+      agents: [],
+      extensions: []
+    });
     apiMocks.fetchAdminUsers.mockResolvedValue({
       items: [agent],
       page: 1,

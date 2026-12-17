@@ -83,7 +83,10 @@ services:
       FREESWITCH_INGRESS_SOCKET: ${FREESWITCH_INGRESS_SOCKET:-/var/lib/outbound-dialer/ingress/agent.sock}
       FREESWITCH_INBOUND_CONFIG_ENABLED: ${FREESWITCH_INBOUND_CONFIG_ENABLED:-false}
       MAXOTEL_ENABLED: ${MAXOTEL_ENABLED:-false}
+      MAXOTEL_PROVISIONING: ${MAXOTEL_PROVISIONING:-legacy}
       MAXOTEL_AGENT_EXTENSIONS: ${MAXOTEL_AGENT_EXTENSIONS:-}
+      MAXOTEL_SIP_PROXY: ${MAXOTEL_SIP_PROXY:-}
+      MAXOTEL_CREDENTIALS_FILE: /run/maxotel-extensions
       MAXOTEL_TRUSTED_CIDRS: ${MAXOTEL_TRUSTED_CIDRS:-}
       MAXOTEL_DID_HEADER: ${MAXOTEL_DID_HEADER:-}
       MAXOTEL_QUEUE_HEADER: ${MAXOTEL_QUEUE_HEADER:-}
@@ -150,6 +153,13 @@ services:
       - "${API_PUBLIC_PORT:-3000}:3000"
     volumes:
       - freeswitch_generated:/var/lib/outbound-dialer/freeswitch
+      - maxotel_gateways:/run/maxotel-gateways
+      - type: bind
+        source: ${MAXOTEL_CREDENTIALS_FILE:-/dev/null}
+        target: /run/maxotel-extensions
+        read_only: true
+        bind:
+          create_host_path: false
       - ingress_journal:/var/lib/outbound-dialer/ingress
       - ../freeswitch/recordings:/var/lib/freeswitch/storage/recordings
       - pcap_storage:/var/lib/outbound-dialer/pcaps
@@ -303,6 +313,8 @@ services:
     labels:
       com.outbound-dialer.version: ${APP_VERSION:-local}
     network_mode: host
+    tmpfs:
+      - /run/freeswitch-xml:rw,noexec,nosuid,nodev,size=16m,mode=0700
     environment:
       FREESWITCH_ESL_PASSWORD: ${FREESWITCH_ESL_PASSWORD}
       FREESWITCH_ESL_ACL: ${FREESWITCH_ESL_ACL}
@@ -311,6 +323,7 @@ services:
       FREESWITCH_INGRESS_SOCKET: ${FREESWITCH_INGRESS_SOCKET:-/var/lib/outbound-dialer/ingress/agent.sock}
       FREESWITCH_INBOUND_CONFIG_ENABLED: ${FREESWITCH_INBOUND_CONFIG_ENABLED:-false}
       MAXOTEL_ENABLED: ${MAXOTEL_ENABLED:-false}
+      MAXOTEL_PROVISIONING: ${MAXOTEL_PROVISIONING:-legacy}
       MAXOTEL_TRUSTED_CIDRS: ${MAXOTEL_TRUSTED_CIDRS:-}
       MAXOTEL_SIP_PROXY: ${MAXOTEL_SIP_PROXY:-}
       MAXOTEL_CREDENTIALS_FILE: /run/maxotel-extensions
@@ -340,6 +353,7 @@ services:
       retries: 5
     volumes:
       - freeswitch_generated:/var/lib/outbound-dialer/freeswitch
+      - maxotel_gateways:/run/maxotel-gateways:ro
       - freeswitch_logs:/var/log/freeswitch
       - ../freeswitch/recordings:/var/lib/freeswitch/storage/recordings
       - type: bind
@@ -684,6 +698,12 @@ networks:
     internal: true
 
 volumes:
+  maxotel_gateways:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=4m,mode=0700,nosuid,noexec,nodev"
   ingress_journal:
   postgres_data:
   freeswitch_generated:

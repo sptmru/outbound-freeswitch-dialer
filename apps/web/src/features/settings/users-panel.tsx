@@ -6,6 +6,8 @@ import { AdminLibraryPagination } from "../../components/admin-library-paginatio
 import { PanelHeader } from "../../components/ui-primitives";
 import { getErrorMessage } from "../../lib/errors";
 import type { AdminOverviewResponse, AdminUserListResponse } from "../../types";
+import type { MaxotelExtension } from "@outbound-dialer/shared";
+import { fetchMaxotelExtensions, maxotelRegistrationLabel } from "../inbound/maxotel-extensions";
 
 export function UsersPanel({
   onChanged,
@@ -18,6 +20,7 @@ export function UsersPanel({
   const [page, setPage] = useState(1);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [extensions, setExtensions] = useState<MaxotelExtension[]>([]);
   const [list, setList] = useState<AdminUserListResponse>({
     items: users.slice(0, 25),
     page: 1,
@@ -48,6 +51,20 @@ export function UsersPanel({
     };
   }, [page, query, users]);
 
+  useEffect(() => {
+    let active = true;
+    void fetchMaxotelExtensions()
+      .then((response) => {
+        if (active) setExtensions(response.extensions);
+      })
+      .catch(() => {
+        if (active) setExtensions([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [users]);
+
   return (
     <article className="panel users-panel">
       <PanelHeader icon={Users} title="Users" meta={pending ? "loading" : `${list.total} seats`} />
@@ -65,7 +82,7 @@ export function UsersPanel({
         />
       </label>
       {error && <p className="form-error">{error}</p>}
-      <UserList onChanged={onChanged} users={list.items} />
+      <UserList onChanged={onChanged} users={list.items} extensions={extensions} />
       {!list.items.length && <p className="empty-state">No users match this search.</p>}
       <AdminLibraryPagination
         onPageChange={setPage}
@@ -79,15 +96,22 @@ export function UsersPanel({
 
 function UserList({
   onChanged,
-  users
+  users,
+  extensions
 }: {
   onChanged: () => Promise<void>;
   users: AdminOverviewResponse["users"];
+  extensions: MaxotelExtension[];
 }) {
   return (
     <div className="table-list">
       {users.map((user) => (
-        <UserRow key={user.id} onChanged={onChanged} user={user} />
+        <UserRow
+          key={user.id}
+          onChanged={onChanged}
+          user={user}
+          extension={extensions.find((row) => row.agent?.userId === user.id)}
+        />
       ))}
     </div>
   );
@@ -95,10 +119,12 @@ function UserList({
 
 function UserRow({
   onChanged,
-  user
+  user,
+  extension
 }: {
   onChanged: () => Promise<void>;
   user: AdminOverviewResponse["users"][number];
+  extension?: MaxotelExtension;
 }) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(user.name);
@@ -221,6 +247,16 @@ function UserRow({
           {user.agentRegistered !== null ? ` · phone ${user.agentRegistered ? "connected" : "offline"}` : ""}
           {(user.role === "agent" || user.agentRegistered !== null) &&
             ` · Caller ID ${user.callerId ?? "default"}`}
+          {extension && (
+            <>
+              <br />
+              <a
+                href={`/inbound?maxotelExtension=${encodeURIComponent(extension.extension)}#maxotel-hosted-pbx`}
+              >
+                MaxoTel {extension.extension} · {maxotelRegistrationLabel(extension)}
+              </a>
+            </>
+          )}
         </b>
         <div className="row-actions">
           <button

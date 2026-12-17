@@ -81,6 +81,25 @@ case "${CALL_COORDINATION_ENABLED:-false}" in
   *) fail "CALL_COORDINATION_ENABLED must be true or false" ;;
 esac
 required POSTGRES_DB
+case "${MAXOTEL_ENABLED:-false}" in
+  true)
+    [[ "${CALL_COORDINATION_ENABLED:-false}" == true ]] || fail "MaxoTel requires coordinated calling"
+    [[ "${PCAP_CAPTURE_ENABLED:-false}" == false ]] || fail "MaxoTel requires PCAP_CAPTURE_ENABLED=false"
+    required MAXOTEL_SIP_PROXY
+    required MAXOTEL_TRUSTED_CIDRS
+    case "${MAXOTEL_PROVISIONING:-legacy}" in
+      legacy)
+        required MAXOTEL_AGENT_EXTENSIONS
+        required MAXOTEL_CREDENTIALS_FILE
+        [[ -f "${MAXOTEL_CREDENTIALS_FILE}" ]] || fail "Missing legacy MaxoTel credentials file"
+        ;;
+      managed) ;;
+      *) fail "MAXOTEL_PROVISIONING must be legacy or managed" ;;
+    esac
+    ;;
+  false) ;;
+  *) fail "MAXOTEL_ENABLED must be true or false" ;;
+esac
 required POSTGRES_USER
 required NODE_ENV
 [[ "${NODE_ENV}" == "production" ]] || fail "NODE_ENV must be production for deployment"

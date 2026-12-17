@@ -33,6 +33,10 @@ const envSchema = z.object({
     .default("false")
     .transform((v) => v === "true"),
   MAXOTEL_AGENT_EXTENSIONS: z.string().default(""),
+  MAXOTEL_PROVISIONING: z.enum(["legacy", "managed"]).default("legacy"),
+  MAXOTEL_SIP_PROXY: z.string().default(""),
+  MAXOTEL_CREDENTIALS_FILE: z.string().default("/dev/null"),
+  MAXOTEL_GATEWAY_DIR: z.string().default("/run/maxotel-gateways"),
   MAXOTEL_TRUSTED_CIDRS: z.string().default(""),
   MAXOTEL_DID_HEADER: z.string().default(""),
   MAXOTEL_QUEUE_HEADER: z.string().default(""),

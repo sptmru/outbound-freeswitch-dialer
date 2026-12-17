@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import dgram from "node:dgram";
 import { once } from "node:events";
 import { createReadStream } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { access, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,12 +24,15 @@ import { assertTone, decodeUlaw, endpoint, power, until } from "./a05-media.mjs"
 const directory = process.argv[2];
 assert.match(directory ?? "", /^\/tmp\/outbound-e02\.[A-Za-z0-9]+$/);
 const credentials = process.env.MAXOTEL_TEST_CREDENTIALS;
+const gatewayDir = process.env.MAXOTEL_GATEWAY_DIR;
+const managed = Boolean(gatewayDir);
 assert.match(credentials ?? "", /^\/tmp\/outbound-maxotel-credentials\.[A-Za-z0-9]+$/);
 const accounts = (await readFile(credentials, "utf8"))
   .trim()
   .split("\n")
   .map((row) => row.split("|"));
 const password = randomUUID();
+const sipEncryptionKey = randomUUID() + randomUUID();
 const jwtSecret = randomUUID() + randomUUID();
 const storage = join(directory, "recordings");
 const socketPath = join(directory, "agent.sock");
@@ -82,6 +85,9 @@ async function startRegistrar() {
   const socket = dgram.createSocket("udp4");
   const registrations = new Map();
   const blocked = new Set();
+  const rejected = new Map();
+  const deregistered = new Map();
+  const authenticated = new Map();
   const challenge = `Digest realm="maxotel.local", nonce="${randomUUID()}", algorithm=MD5`;
   socket.on("message", (raw, peer) => {
     const { first, headers } = parse(raw.toString());
@@ -95,10 +101,17 @@ async function startRegistrar() {
     const proof = headers.authorization?.match(/response="([^"]+)"/)?.[1];
     const expires =
       contact.includes("expires=0") || headers.expires === "0" || /;expires=0(?:;|$)/.test(headers.contact);
-    const code = blocked.has(extension) ? 403 : proof === expected ? 200 : 401;
+    const code = blocked.has(extension) ? 403 : proof === expected ? 200 : proof ? 403 : 401;
+    if (proof && code === 403 && !expires) rejected.set(extension, (rejected.get(extension) ?? 0) + 1);
     if (code === 200) {
-      if (expires) registrations.delete(extension);
-      else registrations.set(extension, contact);
+      if (expires) {
+        deregistered.set(extension, (deregistered.get(extension) ?? 0) + 1);
+        if (registrations.get(extension) === contact.replace(/;expires=0$/, ""))
+          registrations.delete(extension);
+      } else {
+        registrations.set(extension, contact);
+        authenticated.set(extension, (authenticated.get(extension) ?? 0) + 1);
+      }
     }
     const response = [
       `SIP/2.0 ${code} ${code === 200 ? "OK" : code === 401 ? "Unauthorized" : "Forbidden"}`,
@@ -119,7 +132,7 @@ async function startRegistrar() {
   });
   socket.bind(5071, "127.0.0.2");
   await once(socket, "listening");
-  return { registrations, blocked, close: () => socket.close() };
+  return { registrations, blocked, rejected, deregistered, authenticated, close: () => socket.close() };
 }
 function startWeb() {
   const dist = fileURLToPath(new URL("../apps/web/dist/", import.meta.url));
@@ -317,6 +330,19 @@ try {
     "insert into users(email,name,role,password_hash) values('admin@maxotel.local','Operator','admin',$1)",
     [hash]
   );
+  if (managed) {
+    const carol = await one(
+      "insert into users(email,name,role,password_hash) values('carol@maxotel.local','Carol','agent',$1) returning id",
+      [hash]
+    );
+    const agent = await one(
+      "insert into agents(user_id,sip_username,sip_password_hash,sip_password_encrypted,display_name) values($1,'pilot_carol',$2,$3,'Carol') returning id",
+      [carol.id, hash, encrypted]
+    );
+    await pool.query("update agent_call_slots set reconciliation_required=false where agent_id=$1", [
+      agent.id
+    ]);
+  }
   limited = await limitedExecutor(fixture, database);
   const uri = new URL("postgresql://postgres@localhost/e02");
   uri.searchParams.set("host", database.host);
@@ -367,7 +393,11 @@ try {
     SIP_TRUNK_CALLER_ID: "+12125550199",
     CALL_RECORDINGS_STORAGE_DIR: storage,
     ICE_STUN_URLS: "",
-    MAXOTEL_AGENT_EXTENSIONS: `101:${fixture.agentId},102:${bob.id}`,
+    SIP_SECRET_ENCRYPTION_KEY: sipEncryptionKey,
+    MAXOTEL_PROVISIONING: managed ? "managed" : "legacy",
+    MAXOTEL_AGENT_EXTENSIONS: managed ? "" : `101:${fixture.agentId},102:${bob.id}`,
+    MAXOTEL_GATEWAY_DIR: gatewayDir ?? "",
+    MAXOTEL_SIP_PROXY: "127.0.0.2:5071",
     MAXOTEL_TRUSTED_CIDRS: "127.0.0.2/32",
     MAXOTEL_DID_HEADER: "X-Lab-DID",
     MAXOTEL_QUEUE_HEADER: "X-Lab-Queue",
@@ -418,6 +448,137 @@ try {
     await expect
       .poll(async () => (await liveDesk(page)).coordination?.actions.manualStart.allowed)
       .toBe(true);
+  const extensionsPanel = admin.getByRole("region", { name: "MaxoTel Hosted PBX" });
+  const extensionRow = (extension) =>
+    extensionsPanel.getByRole("row").filter({
+      has: admin.getByRole("rowheader", { name: extension, exact: true })
+    });
+  const extensionForm = () => extensionsPanel.locator("form");
+  const isRegistered = (extension) =>
+    expect
+      .poll(async () => (await registered()).extensions.find((row) => row.extension === extension)?.state, {
+        timeout: 30000
+      })
+      .toBe("registered");
+  async function addExtension(extension, username, secret, agent) {
+    await extensionsPanel.getByRole("button", { name: "Add extension", exact: true }).click();
+    const form = extensionForm();
+    await form.getByLabel("Extension number").fill(extension);
+    await form.getByLabel("SIP username").fill(username);
+    await form.getByLabel("SIP password", { exact: true }).fill(secret);
+    await form.getByLabel("Assigned agent").selectOption({ label: agent });
+    await form.getByRole("button", { name: "Save extension" }).click();
+  }
+  async function editExtension(extension) {
+    await extensionRow(extension).getByRole("button", { name: "Edit", exact: true }).click();
+    const form = extensionForm();
+    assert.equal((await form.getByLabel("New SIP password").inputValue()).length, 0);
+    return form;
+  }
+  async function confirmAction(extension, name) {
+    admin.once("dialog", async (dialog) => {
+      assert.ok(dialog.message().includes(extension));
+      await dialog.accept();
+    });
+    await extensionRow(extension).getByRole("button", { name, exact: true }).click();
+  }
+
+  if (managed) {
+    report.freeSwitch = await command("version");
+    await admin.getByRole("button", { name: "Inbound routing" }).click();
+    await expect(extensionsPanel.getByText("No extensions configured.")).toBeVisible();
+    assert.equal(registrar.registrations.size, 0);
+    await addExtension(...accounts[0], "Alice (alice@maxotel.local)");
+    await isRegistered("101");
+    await expect(extensionRow("101")).toContainText("Registered");
+    await until(() => registrar.registrations.has("101"), "Authenticated registration for extension A");
+
+    const initialSwitch = await command("global_getvar core_uuid");
+    assert.match(initialSwitch, /^[a-f0-9-]{36}$/);
+    const initialApi = api.pid;
+    const a = await call("101");
+    const aId = await pending(alice);
+    await accept(alice).click();
+    await until(
+      async () => (await one("select agent_connected_at from calls where id=$1", [aId])).agent_connected_at,
+      "A is connected before adding B",
+      12000
+    );
+    const outId = await startOutbound(bobPage);
+    const before = a.control.packets().length;
+    const beforeBrowserMedia = await browserAudio(alice, 660);
+    const beforePeerMedia = assertTone(
+      a.control
+        .packets()
+        .slice(before)
+        .filter((p) => p.type === 0)
+        .flatMap((p) => p.payload.map(decodeUlaw)),
+      880
+    );
+    const extensionApi = "**/api/admin/maxotel/extensions";
+    await admin.route(extensionApi, async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      const saved = await route.fetch();
+      assert.equal(saved.status(), 201);
+      await route.abort("connectionreset");
+    });
+    await addExtension(...accounts[1], "Bob (bob@maxotel.local)");
+    await expect(extensionsPanel.getByRole("alert")).toBeVisible();
+    await admin.unroute(extensionApi);
+    await extensionForm().getByRole("button", { name: "Save extension" }).click();
+    await isRegistered("102");
+    await until(() => registrar.registrations.has("102"), "Authenticated registration for extension B");
+    const after = a.control.packets().length;
+    const browserMedia = await browserAudio(alice, 660);
+    const peerMedia = assertTone(
+      a.control
+        .packets()
+        .slice(after)
+        .filter((p) => p.type === 0)
+        .flatMap((p) => p.payload.map(decodeUlaw)),
+      880
+    );
+    assert.equal((await liveDesk(bobPage)).activeCall?.id, outId);
+    const outboundMedia = await browserAudio(bobPage, 550);
+    assert.equal(await command("global_getvar core_uuid"), initialSwitch);
+    assert.equal(api.pid, initialApi);
+    a.control.hangup();
+    assert.equal((await a.result).final, 200);
+    await hangup(bobPage).click();
+    await pass("Admin adds B while A and an outbound call carry decoded media", {
+      beforeBrowserMedia,
+      beforePeerMedia,
+      browserMedia,
+      peerMedia,
+      outboundMedia,
+      switchUnchanged: true,
+      apiUnchanged: true,
+      retriedAfterLostResponse: true,
+      inbound: await terminal(aId, "answered"),
+      outbound: await terminal(outId, "answered")
+    });
+    await extensionsPanel.screenshot({ path: join(directory, "maxotel-admin.png") });
+
+    await addExtension(...accounts[0], "Carol (carol@maxotel.local)");
+    await expect(extensionsPanel.getByRole("alert")).toContainText("already configured");
+    await extensionForm().getByRole("button", { name: "Cancel" }).click();
+    await admin.reload();
+    await expect(extensionRow("102")).toContainText("Bob");
+    await editExtension("102");
+    await extensionForm().getByRole("button", { name: "Cancel" }).click();
+    await extensionRow("102").getByRole("button", { name: "Check registration" }).click();
+    await expect(extensionsPanel.getByRole("status")).toContainText("Registration check requested.");
+    await extensionsPanel.getByRole("searchbox").fill("Alice");
+    await expect(extensionRow("102")).toHaveCount(0);
+    await extensionsPanel.getByRole("searchbox").clear();
+    await admin.getByRole("button", { name: "Settings", exact: true }).click();
+    await expect(admin.getByRole("link", { name: /MaxoTel 102.*Registered/ })).toBeVisible();
+    await admin.getByRole("link", { name: /MaxoTel 102.*Registered/ }).click();
+    await expect(extensionRow("102")).toBeVisible();
+    await extensionsPanel.getByRole("searchbox").clear();
+    await pass("Admin sees duplicates, registration checks, search and Users link after reload");
+    await admin.getByRole("button", { name: "Call history", exact: true }).click();
+  }
   await expect.poll(registered, { timeout: 35000 }).toMatchObject({
     enabled: true,
     extensions: [
@@ -425,8 +586,8 @@ try {
       { extension: "102", state: "registered" }
     ]
   });
-  await until(() => registrar.registrations.has("103"), "Unmapped extension registered", 20000);
-  assert.equal(new Set(registrar.registrations.values()).size, 3);
+  if (!managed) await until(() => registrar.registrations.has("103"), "Unmapped extension registered", 20000);
+  assert.equal(new Set(registrar.registrations.values()).size, managed ? 2 : 3);
   assert.equal(await alice.evaluate(() => fetch("/api/admin/maxotel/extensions").then((r) => r.status)), 403);
   await pass("Two distinct mapped contacts and admin-only registration status");
 
@@ -436,7 +597,7 @@ try {
   ) {
     const contact = contactOverride ?? registrar.registrations.get(extension);
     assert.ok(contact, `Missing registered Contact for extension ${extension}`);
-    const match = contact.match(/^sip:(gw\+maxotel-\d+)@127\.0\.0\.1:(\d+)(?:;|$)/);
+    const match = contact.match(/^sip:(gw\+maxotel-\d+(?:-[a-f0-9]{32})?)@127\.0\.0\.1:(\d+)(?:;|$)/);
     assert.ok(match, "Unexpected registered Contact form");
     let control;
     const signals = [];
@@ -444,7 +605,7 @@ try {
       onSignal: (signal) => signals.push(signal),
       did: match[1],
       port: Number(match[2]),
-      gateway: `maxotel-${extension}`,
+      gateway: match[1].slice(3),
       caller,
       source,
       maxRtpPort: 20080,
@@ -729,7 +890,7 @@ try {
   }
 
   await noOffer(alice, async () => {
-    const peer = await call("103");
+    const peer = await call("103", managed ? { contactOverride: "sip:gw+maxotel-103@127.0.0.1:5090" } : {});
     assert.ok((await peer.result).final >= 400);
   });
   await noOffer(alice, async () => {
@@ -968,38 +1129,171 @@ try {
     next: await cancelVisible("101", alice)
   });
 
-  const before = registrar.registrations.get("101");
-  assert.match(await command("sofia profile external killgw maxotel-101"), /\+OK/);
-  await expect.poll(registered).toMatchObject({
-    extensions: [
-      { extension: "101", state: "unregistered" },
-      { extension: "102", state: "registered" }
-    ]
-  });
-  await noOffer(alice, async () => {
-    const refused = await call("101", { contactOverride: before });
-    assert.ok((await refused.result).final >= 400);
-  });
-  const availableDuringLoss = await cancelVisible("102", bobPage);
-  await bobPage.getByRole("button", { name: "Log out" }).click();
-  await expect(bobPage.getByLabel("Email")).toBeVisible();
-  await bobPage.context().close();
-  await decline("102");
-  const onLoss = await startOutbound(alice);
-  await hangup(alice).click();
-  await terminal(onLoss, "answered");
-  assert.match(await command("sofia profile external rescan"), /\+OK/);
-  await expect.poll(registered, { timeout: 30000 }).toMatchObject({
-    extensions: [
-      { extension: "101", state: "registered" },
-      { extension: "102", state: "registered" }
-    ]
-  });
-  await pass("Closed Desk and isolated registration loss, outbound continuity and restored delivery", {
-    outbound: onLoss,
-    otherExtension: availableDuringLoss,
-    restored: await cancelVisible("101", alice)
-  });
+  if (managed) {
+    await admin.getByRole("button", { name: "Inbound routing" }).click();
+    await extensionsPanel.getByRole("searchbox").clear();
+    // Drop a gateway with ESL, then prove that observing the loss restores only that gateway.
+    const originalA = registrar.registrations.get("101");
+    const originalB = registrar.registrations.get("102");
+    const registrationsA = registrar.authenticated.get("101");
+    assert.match(
+      await command(`sofia profile external killgw ${originalA.match(/^sip:gw\+([^@]+)/)[1]}`),
+      /\+OK/
+    );
+    await isRegistered("101");
+    await until(
+      () =>
+        registrar.authenticated.get("101") > registrationsA &&
+        registrar.registrations.get("101") === originalA,
+      "Restored A Contact",
+      25000
+    );
+    assert.equal(registrar.registrations.get("102"), originalB);
+
+    const oldB = await call("102");
+    const oldBId = await pending(bobPage);
+    await accept(bobPage).click();
+    await until(
+      async () =>
+        (await one("select agent_connected_at from calls where id=$1", [oldBId])).agent_connected_at,
+      "B is connected before registration change",
+      12000
+    );
+    await extensionRow("102").getByRole("button", { name: "Re-register", exact: true }).click();
+    await expect(extensionRow("102")).toContainText("Waiting for call");
+    assert.equal(registrar.registrations.get("102"), originalB);
+    await browserAudio(bobPage, 660);
+    oldB.control.hangup();
+    assert.equal((await oldB.result).final, 200);
+    await terminal(oldBId, "answered");
+    await until(
+      () => registrar.registrations.has("102") && registrar.registrations.get("102") !== originalB,
+      "B registered a different Contact",
+      25000
+    );
+    await isRegistered("102");
+    await pass("Re-register waits for B's connected call and replaces only B's Contact");
+
+    const wrong = randomUUID();
+    let form = await editExtension("102");
+    const rejected = registrar.rejected.get("102") ?? 0;
+    await form.getByLabel("New SIP password").fill(wrong);
+    await form.getByRole("button", { name: "Save extension" }).click();
+    await until(
+      () => (registrar.rejected.get("102") ?? 0) > rejected,
+      "Registrar rejects the incorrect Digest",
+      25000
+    );
+    await expect(extensionRow("102")).toContainText("Registration failed.", { timeout: 25000 });
+    assert.equal(
+      (await registered()).extensions.find((row) => row.extension === "102").state,
+      "unregistered"
+    );
+    const replacementPassword = randomUUID() + '&<>"$';
+    const replacementUsername = "pilot-extension-b-rotated";
+    accounts.push(["102", replacementUsername, replacementPassword]);
+    form = await editExtension("102");
+    await form.getByLabel("SIP username").fill(replacementUsername);
+    await form.getByLabel("New SIP password").fill(replacementPassword);
+    await form.getByRole("button", { name: "Save extension" }).click();
+    await isRegistered("102");
+    const raw = JSON.stringify(await registered());
+    assert.ok(!raw.includes(wrong) && !raw.includes(replacementPassword) && !raw.includes("sipPassword"));
+    const encrypted = await one(
+      "select sip_password_encrypted from maxotel_extensions where extension='102'"
+    );
+    assert.ok(
+      encrypted.sip_password_encrypted.startsWith("v2.") &&
+        !encrypted.sip_password_encrypted.includes(replacementPassword)
+    );
+    await pass("Changed SIP username and password authenticated after the registrar refused invalid Digest");
+
+    const pendingB = await call("102");
+    const pendingBId = await pending(bobPage);
+    const lastB = registrar.registrations.get("102");
+    await confirmAction("102", "Disable");
+    await expect(accept(bobPage)).toHaveCount(0);
+    assert.ok((await pendingB.result).final >= 400);
+    await terminal(pendingBId, "canceled");
+    await expect(extensionRow("102")).toContainText("Applied");
+    await until(() => !registrar.registrations.has("102"), "B unregistered after Disable");
+    await noOffer(bobPage, async () =>
+      assert.ok((await (await call("102", { contactOverride: lastB })).result).final >= 400)
+    );
+    await extensionRow("102").getByRole("button", { name: "Enable", exact: true }).click();
+    await isRegistered("102");
+    await noOffer(bobPage, async () => {
+      const stale = await call("102", { contactOverride: lastB });
+      assert.ok((await stale.result).final >= 400 && stale.signals.every((signal) => signal.status !== 180));
+    });
+    await cancelVisible("102", bobPage);
+
+    const carol = await login(browser, "carol", campaignId);
+    await expect
+      .poll(async () => (await liveDesk(carol)).coordination?.actions.manualStart.allowed)
+      .toBe(true);
+    const sameContact = registrar.registrations.get("102");
+    const sameDeregistered = registrar.deregistered.get("102");
+    form = await editExtension("102");
+    await form.getByLabel("Assigned agent").selectOption({ label: "Carol (carol@maxotel.local)" });
+    admin.once("dialog", (dialog) => dialog.accept());
+    await form.getByRole("button", { name: "Save extension" }).click();
+    await expect(extensionRow("102")).toContainText("Carol");
+    await isRegistered("102");
+    await noOffer(bobPage, () => cancelVisible("102", carol));
+    assert.equal(registrar.registrations.get("102"), sameContact);
+    assert.equal(registrar.deregistered.get("102"), sameDeregistered);
+
+    admin.once("dialog", async (dialog) => {
+      assert.ok(dialog.message().includes("102") && dialog.message().includes("Carol"));
+      await dialog.dismiss();
+    });
+    await extensionRow("102").getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(extensionRow("102")).toContainText("Carol");
+    await confirmAction("102", "Delete");
+    await expect(extensionRow("102")).toHaveCount(0, { timeout: 20000 });
+    await until(() => !registrar.registrations.has("102"), "B unregistered after Delete");
+    assert.equal(
+      (await one("select maxotel_extension from calls where id=$1", [oldBId])).maxotel_extension,
+      "102"
+    );
+    await pass(
+      "Disable cancels pending offers, enable recovers, reassignment retains Contact and delete retains history"
+    );
+  } else {
+    const before = registrar.registrations.get("101");
+    assert.match(await command("sofia profile external killgw maxotel-101"), /\+OK/);
+    await expect.poll(registered).toMatchObject({
+      extensions: [
+        { extension: "101", state: "unregistered" },
+        { extension: "102", state: "registered" }
+      ]
+    });
+    await noOffer(alice, async () => {
+      const refused = await call("101", { contactOverride: before });
+      assert.ok((await refused.result).final >= 400);
+    });
+    const availableDuringLoss = await cancelVisible("102", bobPage);
+    await bobPage.getByRole("button", { name: "Log out" }).click();
+    await expect(bobPage.getByLabel("Email")).toBeVisible();
+    await bobPage.context().close();
+    await decline("102");
+    const onLoss = await startOutbound(alice);
+    await hangup(alice).click();
+    await terminal(onLoss, "answered");
+    assert.match(await command("sofia profile external rescan"), /\+OK/);
+    await expect.poll(registered, { timeout: 30000 }).toMatchObject({
+      extensions: [
+        { extension: "101", state: "registered" },
+        { extension: "102", state: "registered" }
+      ]
+    });
+    await pass("Closed Desk and isolated registration loss, outbound continuity and restored delivery", {
+      outbound: onLoss,
+      otherExtension: availableDuringLoss,
+      restored: await cancelVisible("101", alice)
+    });
+  }
 
   async function restartApi(enabled) {
     const done = once(api, "exit");
@@ -1035,6 +1329,50 @@ try {
     terminal: await terminal(restartingId, "answered")
   });
 
+  if (managed) {
+    const original = registrar.registrations.get("101");
+    const oldCore = await command("global_getvar core_uuid");
+    // Discard the volatile generated file so recovery must come from PostgreSQL.
+    api.kill("SIGSTOP");
+    await rm(join(gatewayDir, "gateways.xml"), { force: true });
+    registrar.registrations.delete("101");
+    await writeFile(join(directory, "restart-switch"), "");
+    await until(
+      () =>
+        access(join(directory, "switch-restarted")).then(
+          () => true,
+          () => false
+        ),
+      "FreeSWITCH container restart",
+      25000
+    );
+    const newCore = await until(
+      async () => {
+        const value = await command("global_getvar core_uuid").catch(() => "");
+        return /^[a-f0-9-]{36}$/.test(value) && value !== oldCore && value;
+      },
+      "A new FreeSWITCH core is accepting ESL",
+      25000
+    );
+    assert.notEqual(newCore, oldCore);
+    await restartApi(true);
+    await isRegistered("101");
+    await until(
+      () => registrar.registrations.get("101") === original,
+      "PostgreSQL restored A after both components restarted",
+      25000
+    );
+    assert.ok(!registrar.registrations.has("102"));
+    // Verify persisted provisioning first, then reopen the Desk against the new WSS core.
+    await alice.reload();
+    await expect
+      .poll(async () => (await liveDesk(alice)).coordination?.actions.manualStart.allowed, {
+        timeout: 25000
+      })
+      .toBe(true);
+    await cancelVisible("101", alice);
+    await pass("API and FreeSWITCH restart recover A from PostgreSQL with the same Contact");
+  }
   await restartApi(false);
   await expect.poll(registered).toMatchObject({ enabled: false, extensions: [] });
   const historyAfterDisable = await admin.evaluate(() => fetch("/api/admin/calls").then((r) => r.json()));
@@ -1051,6 +1389,9 @@ try {
     Object.values(cleanup).every((count) => count === 0),
     JSON.stringify(cleanup)
   );
+  const regularLog = await readFile(join(directory, "log", "freeswitch.log"), "utf8");
+  assert.ok(!/(?:^|\n)\s*(?:Proxy-)?Authorization:\s*Digest|(?:^|\n)\s*REGISTER sip:/im.test(regularLog));
+  assert.ok(accounts.every(([, , secret]) => !regularLog.includes(secret)));
   await pass("Disabled restart retains Call History with no outstanding work or channels", { cleanup });
 } finally {
   await browser?.close();

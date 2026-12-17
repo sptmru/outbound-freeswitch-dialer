@@ -8,6 +8,12 @@ async function fixture(page: Page, role = "admin") {
   await page.route("**/api/**", async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
+    if (path === "/api/admin/maxotel/extensions") {
+      await route.fulfill({
+        json: { enabled: false, mode: "disabled", limit: 40, extensions: [], agents: [] }
+      });
+      return;
+    }
     if (path.includes("/recordings")) {
       if (path.includes("audio-ticket")) {
         await route.fulfill(
@@ -184,7 +190,7 @@ test("F05.2 upload failure and preview authorization failure are visible; outbou
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await queue(page);
   await page.getByRole("button", { name: "Shared queue", exact: true }).click();
-  await page.getByLabel("Waiting audio").selectOption("audio");
+  await page.getByLabel("Waiting audio", { exact: true }).selectOption("audio");
   f.state.previewFail = true;
   await page.getByRole("button", { name: "Preview audio" }).click();
   await expect(page.getByRole("alert")).toContainText("Preview denied");
@@ -274,7 +280,7 @@ test("F05.2 server validation identifies invalid international number and missin
   await expect(page.getByLabel("International DID")).toHaveValue("sip:bad@example.test");
   await page.getByRole("button", { name: "Queues", exact: true }).click();
   await page.getByRole("button", { name: "Shared queue", exact: true }).click();
-  await page.getByLabel("Waiting audio").selectOption("audio");
+  await page.getByLabel("Waiting audio", { exact: true }).selectOption("audio");
   f.state.fail = "audio_unavailable";
   await page.getByRole("button", { name: "Save configuration" }).click();
   await expect(page.getByRole("alert")).toContainText("selected audio is missing");
@@ -288,7 +294,7 @@ test("F05.2 authorized local WAV preview decodes; failed media fetch is visible"
   await fixture(page);
   await queue(page);
   await page.getByRole("button", { name: "Shared queue", exact: true }).click();
-  await page.getByLabel("Waiting audio").selectOption("audio");
+  await page.getByLabel("Waiting audio", { exact: true }).selectOption("audio");
   const wav = Buffer.alloc(44 + 16000);
   wav.write("RIFF", 0);
   wav.writeUInt32LE(wav.length - 8, 4);

@@ -216,23 +216,30 @@ boundaries](inbound-durable-ingress.md). Actual deployment remains separately au
 
 ## MaxoTel Hosted PBX
 
-`MAXOTEL_ENABLED` defaults to `false`. Enabling it requires the existing call
-coordination runtime and a working ESL listener. `MAXOTEL_AGENT_EXTENSIONS`
-accepts comma-separated `extension:agent-UUID` pairs. Each extension and agent
-may appear once. `MAXOTEL_TRUSTED_CIDRS` accepts comma-separated concrete
-provider source CIDRs without spaces. Both FreeSWITCH and the API check the
-network source. The registered Contact must reach the exact `gw+maxotel-<extension>`
-Request-URI user on the existing external Sofia profile.
+`MAXOTEL_ENABLED` defaults to `false`. Enabling it requires coordinated call
+control, a working ESL listener, `PCAP_CAPTURE_ENABLED=false`, the provider's
+`MAXOTEL_SIP_PROXY` and concrete comma-separated `MAXOTEL_TRUSTED_CIDRS`
+without spaces. FreeSWITCH and the API check the network source and the exact
+gateway Contact in the Request-URI. The existing `SIP_TRUNK_*` stack still
+controls outbound calls.
 
-For FreeSWITCH, set `MAXOTEL_SIP_PROXY` and `MAXOTEL_CREDENTIALS_FILE` to an
-absolute path outside the repository. Set file permissions to `0600`. Use one
-`extension|SIP username|SIP password` row per extension, with no blank lines.
-Compose mounts the file read-only into FreeSWITCH. The entrypoint renders a
-private gateway file in the switch configuration directory. Keep both files out
-of log collection and artifact exports. Keep SIP tracing and packet capture off
-for provider registration traffic. The API receives the agent map and no
-provider credentials. The existing `SIP_TRUNK_*` configuration still controls
-outbound calls.
+| Mode                                    | Extension source                                          | Behavior                                                                                                                                                              |
+| --------------------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MAXOTEL_PROVISIONING=legacy` (default) | `MAXOTEL_AGENT_EXTENSIONS` and `MAXOTEL_CREDENTIALS_FILE` | Read-only administration and existing `gw+maxotel-<extension>` Contacts. Each mapping uses `extension:agents.id`.                                                     |
+| `MAXOTEL_PROVISIONING=managed`          | PostgreSQL                                                | Administrative lifecycle and a Contact scoped to each registration version. Requires `SIP_SECRET_ENCRYPTION_KEY`. An empty database starts without any registrations. |
+
+The legacy file is an absolute path outside the repository, with mode
+`0600` and one `extension|SIP username|SIP password` row per extension.
+The default mount source is `/dev/null` when no file is needed. The
+read-only mount lets the API's explicit importer validate and encrypt the
+legacy credentials. The managed worker takes settings from PostgreSQL
+after the cutover. See the [extension management runbook](runbooks/maxotel-extension-management.md)
+for import, rollout, rollback and backup requirements.
+
+Compose mounts a private tmpfs gateway directory read-write into the API
+and read-only into FreeSWITCH. The separate private FreeSWITCH XML tmpfs
+contains the preprocessed switch configuration. Keep XML and SIP
+registration signaling out of diagnostics and artifact collection.
 
 Set `MAXOTEL_DID_HEADER`, `MAXOTEL_QUEUE_HEADER`, or
 `MAXOTEL_CALL_ID_HEADER` only after confirming the corresponding provider

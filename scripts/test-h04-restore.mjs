@@ -10,6 +10,8 @@ import { startIngressAgent } from "../apps/api/dist-test/ingress-agent.js";
 import { IngressJournal } from "../apps/api/dist-test/ingress-journal.js";
 import { createLifecycleRecovery } from "../apps/api/dist-test/inbound-recovery.js";
 import { importIngressRecord, reconcileIngress } from "../apps/api/dist-test/inbound-ingress.js";
+import { maxotelEncrypt } from "../apps/api/dist-test/maxotel-extensions.js";
+import { decryptSecret } from "../apps/api/dist-test/auth/crypto.js";
 
 const [container, artifacts] = process.argv.slice(2);
 assert.match(artifacts, /^\/tmp\/outbound-inbound-db\.[A-Za-z0-9]+$/);
@@ -53,6 +55,24 @@ function recordChecksum(file, before, after) {
 let agent;
 try {
   await runMigrations(source);
+  const maxotelKey = { SIP_SECRET_ENCRYPTION_KEY: randomBytes(32).toString("hex") };
+  const providerPassword = randomUUID();
+  await source.query(
+    `with account as (
+       insert into users(email,name,role,password_hash)
+       values('h04-agent@fixture.test','H04 agent','agent','fixture') returning id
+     ), agent as (
+       insert into agents(user_id,display_name,sip_username,sip_password_hash,sip_password_encrypted)
+       select id,'H04 agent','h04-agent','fixture','fixture' from account returning id
+     ), extension as (
+       insert into maxotel_extensions(extension,agent_id,sip_username,sip_password_encrypted)
+       select '802',id,'h04-maxotel',$1 from agent returning id,extension,agent_id,revision
+     )
+     insert into maxotel_extension_audit(operation,extension_id,extension,agent_id,revision,result)
+     select 'legacy_import',id,extension,agent_id,revision,'pending' from extension`,
+    [maxotelEncrypt(maxotelKey, providerPassword)]
+  );
+  await source.query("insert into maxotel_legacy_import(extension_count) values (1)");
   const campaign = (await source.query("insert into campaigns(name) values('H04 restore') returning id"))
     .rows[0].id;
   const flow = (
@@ -177,6 +197,17 @@ try {
   ];
   for (const sql of inventory)
     assert.deepEqual((await target.query(sql)).rows, (await source.query(sql)).rows);
+  for (const table of ["maxotel_extensions", "maxotel_extension_audit", "maxotel_legacy_import"])
+    assert.ok(
+      JSON.stringify((await target.query(`select * from ${table}`)).rows) ===
+        JSON.stringify((await source.query(`select * from ${table}`)).rows),
+      `Restored MaxoTel metadata differed in ${table}`
+    );
+  const ciphertext = (await target.query("select sip_password_encrypted from maxotel_extensions")).rows[0]
+    .sip_password_encrypted;
+  assert.ok(ciphertext.startsWith("v2.") && !ciphertext.includes(providerPassword));
+  assert.ok(decryptSecret(maxotelKey, ciphertext) === providerPassword);
+  assert.throws(() => decryptSecret({ SIP_SECRET_ENCRYPTION_KEY: randomUUID() }, ciphertext));
 
   const command = async (cmd) => {
     if (cmd === "show channels as json") return '{"rows":[]}';
@@ -229,7 +260,7 @@ try {
   );
   writeFileSync(join(artifacts, "h04-restore-checksums.txt"), checksums.join("\n") + "\n");
   console.log(
-    "H04.2 passed: verified authenticated bundle, PostgreSQL and SQLite restore, media and reference checksums, two H01 reconciliations"
+    "H04.2 passed: verified authenticated bundle, PostgreSQL and SQLite restore, encrypted MaxoTel credentials and audit, media checksums and two H01 reconciliations"
   );
 } finally {
   await agent?.close();

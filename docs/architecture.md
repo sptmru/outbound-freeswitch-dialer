@@ -145,6 +145,32 @@ This design avoids maintaining per-user product snapshots in the SSE layer. Auth
 
 Agent Desk and next-contact selection use the same ordering: never-attempted contacts first, then oldest attempt, oldest creation time, and contact UUID ascending to break ties within CSV imports. The desk shows the first 25 contacts with callable contacts first. This is a preview rather than a reservation: another agent may claim a displayed contact before a call starts. Contact selection uses `FOR UPDATE SKIP LOCKED`; database uniqueness also prevents two active claims for one agent/contact. Defaults allow three attempts with a 15-minute delay between retryable attempts.
 
+## MaxoTel Hosted PBX extensions
+
+MaxoTel owns routing and voicemail. The API owns each extension's assignment
+to `agents.id`, desired revision and observed FreeSWITCH state. The extension
+management UI uses revision checks and replay keys, with one extension per
+agent and a shared limit of 40. PostgreSQL stores the SIP password as `v2`
+ciphertext. Audit records include assignment changes and observed results.
+
+The reconciliation worker uses a single filesystem publisher lock. It writes
+one atomic gateway document to a dedicated tmpfs and uses targeted Sofia
+`startgw` and `killgw` commands on the existing external profile. A new gateway
+name represents a registration generation. The worker observes Sofia's actual
+state after each change. An applied gateway can still fail SIP registration.
+Administrative saves and switch observations are fenced by revision.
+
+The shared call admission transaction checks the trusted source, exact
+gateway Contact, effective assignment, assignment time and verified Desk
+binding. Accept checks the same assignment against the stored call origin.
+Disabling, moving, rotating or deleting an extension closes its pending offer
+through the durable offer state, followed by exact-UUID SIP cleanup. Accepted
+and connected calls retain their call ownership. The worker defers removing a
+gateway while its extension has open calls. A recipient change with the same
+credentials retains the current gateway and updates routing for new calls.
+Other extensions, native inbound and outbound use their existing signaling
+paths. [Routing ADR](adr/0004-maxotel-hosted-pbx-inbound-routing.md)
+
 ## Supervisor Call Flow
 
 1. The **Live calls** view provisions and registers a dedicated per-admin SIP identity. The identity uses the same deny-all authenticated browser ingress context as agents, so browsers cannot originate calls outside backend-owned ESL control.

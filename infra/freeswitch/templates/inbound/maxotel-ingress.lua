@@ -1,7 +1,10 @@
 local gateway = session:getVariable("sip_gateway") or ""
 local request_user = session:getVariable("sip_req_user") or ""
 local source = session:getVariable("sip_network_ip") or ""
-if not gateway:match("^maxotel%-%d+$") or request_user ~= "gw+" .. gateway
+local extension, token = gateway:match("^maxotel%-(%d+)%-([a-f0-9]+)$")
+local valid_gateway = gateway:match("^maxotel%-%d+$") or
+  (extension and #extension <= 12 and #token == 32)
+if not valid_gateway or request_user ~= "gw+" .. gateway
    or not source:match("^[%x%.:]+$") then
   session:hangup("CALL_REJECTED")
   return

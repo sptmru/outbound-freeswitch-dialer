@@ -1,4 +1,114 @@
 {
+  "MaxotelRegistrationState": {
+    "$id": "MaxotelRegistrationState",
+    "type": "string",
+    "enum": ["registered", "unregistered", "unknown"]
+  },
+  "MaxotelApplyState": {
+    "$id": "MaxotelApplyState",
+    "type": "string",
+    "enum": ["pending", "deferred", "applied", "error"]
+  },
+  "MaxotelDiagnostic": {
+    "$id": "MaxotelDiagnostic",
+    "type": "string",
+    "enum": [
+      "switch_unavailable",
+      "configuration_failed",
+      "registration_failed",
+      "registration_pending",
+      "active_call"
+    ]
+  },
+  "MaxotelAgent": {
+    "$id": "MaxotelAgent",
+    "type": "object",
+    "properties": {
+      "id": { "type": "string" },
+      "userId": { "type": "string" },
+      "name": { "type": "string" },
+      "email": { "type": "string" },
+      "active": { "type": "boolean" }
+    },
+    "required": ["id", "userId", "name", "email", "active"],
+    "additionalProperties": false
+  },
+  "MaxotelExtension": {
+    "$id": "MaxotelExtension",
+    "type": "object",
+    "properties": {
+      "extension": { "type": "string" },
+      "agentId": { "type": ["string", "null"] },
+      "state": { "$ref": "MaxotelRegistrationState#" },
+      "id": { "type": "string" },
+      "agent": { "anyOf": [{ "$ref": "MaxotelAgent#" }, { "type": "null" }] },
+      "sipUsername": { "type": "string" },
+      "enabled": { "type": "boolean" },
+      "deleting": { "type": "boolean" },
+      "revision": { "type": "number" },
+      "appliedRevision": { "type": ["number", "null"] },
+      "applyState": { "$ref": "MaxotelApplyState#" },
+      "checkedAt": { "type": ["string", "null"] },
+      "diagnostic": { "anyOf": [{ "$ref": "MaxotelDiagnostic#" }, { "type": "null" }] }
+    },
+    "required": ["extension", "agentId", "state"],
+    "additionalProperties": false
+  },
+  "MaxotelExtensionsResponse": {
+    "$id": "MaxotelExtensionsResponse",
+    "type": "object",
+    "properties": {
+      "enabled": { "type": "boolean" },
+      "mode": { "type": "string", "enum": ["disabled", "legacy", "managed"] },
+      "limit": { "type": "number" },
+      "extensions": { "type": "array", "items": { "$ref": "MaxotelExtension#" } },
+      "agents": { "type": "array", "items": { "$ref": "MaxotelAgent#" } }
+    },
+    "required": ["enabled", "mode", "limit", "extensions", "agents"],
+    "additionalProperties": false
+  },
+  "MaxotelMutationRequest": {
+    "$id": "MaxotelMutationRequest",
+    "type": "object",
+    "properties": { "idempotencyKey": { "type": "string" }, "expectedRevision": { "type": "number" } },
+    "required": ["idempotencyKey", "expectedRevision"],
+    "additionalProperties": false
+  },
+  "CreateMaxotelExtensionRequest": {
+    "$id": "CreateMaxotelExtensionRequest",
+    "type": "object",
+    "properties": {
+      "idempotencyKey": { "type": "string" },
+      "extension": { "type": "string" },
+      "sipUsername": { "type": "string" },
+      "sipPassword": { "type": "string" },
+      "agentId": { "type": "string" },
+      "enabled": { "type": "boolean" }
+    },
+    "required": ["idempotencyKey", "extension", "sipUsername", "sipPassword", "agentId", "enabled"],
+    "additionalProperties": false
+  },
+  "UpdateMaxotelExtensionRequest": {
+    "$id": "UpdateMaxotelExtensionRequest",
+    "type": "object",
+    "properties": {
+      "idempotencyKey": { "type": "string" },
+      "expectedRevision": { "type": "number" },
+      "sipUsername": { "type": "string" },
+      "sipPassword": { "type": "string" },
+      "agentId": { "type": "string" },
+      "enabled": { "type": "boolean" }
+    },
+    "additionalProperties": false,
+    "required": ["expectedRevision", "idempotencyKey"]
+  },
+  "MaxotelMutationResponse": {
+    "$id": "MaxotelMutationResponse",
+    "type": "object",
+    "properties": { "id": { "type": "string" }, "revision": { "type": "number" } },
+    "required": ["id", "revision"],
+    "additionalProperties": false
+  },
   "DeskRevision": {
     "$id": "DeskRevision",
     "type": "string",

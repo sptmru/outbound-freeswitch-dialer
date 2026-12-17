@@ -16,7 +16,7 @@ wal_dir=""
 wal_parent="${I03_PG_WAL_PARENT:-}"
 case "${1:-}" in
   "") ;;
-  --maxotel)
+  --maxotel|--maxotel-managed)
     probe=scripts/maxotel-pilot-probe.mjs
     rtp_end=20080
     ;;
@@ -58,6 +58,9 @@ if [[ -n "$wal_parent" ]]; then
 fi
 RUN_DIR="$(mktemp -d /tmp/outbound-e02.XXXXXXXX)"
 maxotel_secrets=""
+maxotel_runtime=""
+maxotel_volume=""
+restart_worker=""
 if [[ "$probe" == scripts/maxotel-pilot-probe.mjs ]]; then
   maxotel_secrets="$(mktemp /tmp/outbound-maxotel-credentials.XXXXXXXX)"
   {
@@ -66,11 +69,20 @@ if [[ "$probe" == scripts/maxotel-pilot-probe.mjs ]]; then
     printf '103|pilot-extension-unmapped|%s\n' "$(openssl rand -hex 18)"
   } > "$maxotel_secrets"
   maxotel_args=(
+    --tmpfs /run/freeswitch-xml:rw,mode=0700,nosuid,nodev,noexec,size=16m
     --mount "type=bind,src=$maxotel_secrets,dst=/run/maxotel-extensions,readonly"
     -e MAXOTEL_ENABLED=true -e MAXOTEL_CREDENTIALS_FILE=/run/maxotel-extensions
     -e MAXOTEL_SIP_PROXY=127.0.0.2:5071 -e MAXOTEL_TRUSTED_CIDRS=127.0.0.2/32
     -e FREESWITCH_AGENT_OPUS_ENABLED=true
   )
+  if [[ "${1:-}" == --maxotel-managed ]]; then
+    maxotel_runtime="/run/maxotel-gateways"
+    maxotel_volume="outbound-maxotel-$(basename "$RUN_DIR")"
+    maxotel_args+=(
+      --mount "type=volume,src=$maxotel_volume,dst=$maxotel_runtime,readonly"
+      -e MAXOTEL_PROVISIONING=managed -e MAXOTEL_GATEWAY_DIR="$maxotel_runtime"
+    )
+  fi
 fi
 FS_CONTAINER="outbound-e02-fs-$(basename "$RUN_DIR")"
 PG_CONTAINER="outbound-e02-pg-$(basename "$RUN_DIR")"
@@ -78,6 +90,7 @@ NET_CONTAINER="outbound-e02-net-$(basename "$RUN_DIR")"
 cleanup() {
   result=$?
   trap - EXIT
+  if [[ -n "$restart_worker" ]]; then kill "$restart_worker" 2>/dev/null || true; fi
   if [[ -f "$RUN_DIR/journal-agent.pid" ]]; then
     read -r JOURNAL_PID < "$RUN_DIR/journal-agent.pid" || true
     if [[ "$JOURNAL_PID" =~ ^[0-9]+$ ]] && [[ -r "/proc/$JOURNAL_PID/environ" ]] && \
@@ -110,10 +123,15 @@ cleanup() {
     rm -f -- "$maxotel_secrets"
     rm -rf -- "$RUN_DIR/conf" "$RUN_DIR/db" "$RUN_DIR/log" "$RUN_DIR/generated/directory" "$RUN_DIR/generated/dialplan"
   fi
+  if [[ -n "$maxotel_volume" ]]; then docker volume rm "$maxotel_volume" > /dev/null || result=1; fi
   echo "E02 artifacts: $RUN_DIR"
   exit "$result"
 }
 trap cleanup EXIT
+if [[ -n "$maxotel_volume" ]]; then
+  docker volume create --driver local --opt type=tmpfs --opt device=tmpfs \
+    --opt o=size=4m,mode=0700,nosuid,noexec,nodev "$maxotel_volume" > /dev/null
+fi
 cd "$ROOT_DIR"
 if (( ${#mode[@]} )); then
   sha256sum scripts/i03-sip-rtp.mjs scripts/inbound-load-measurements.mjs \
@@ -127,7 +145,7 @@ if [[ -n "$maxotel_secrets" ]]; then
   npm --workspace @outbound-dialer/web run build
   sha256sum scripts/maxotel-pilot-probe.mjs apps/api/src/maxotel-*.ts \
     infra/freeswitch/templates/dialplan/maxotel-ingress.xml.tpl \
-    infra/freeswitch/templates/sip_profiles/external/maxotel-extension.xml.tpl \
+    infra/freeswitch/templates/sip_profiles/external/render-maxotel-legacy.awk \
     apps/web/dist/assets/* > "$RUN_DIR/maxotel-build-sha256.txt"
 fi
 mkdir "$RUN_DIR/socket"
@@ -193,18 +211,29 @@ docker run -d --name "$FS_CONTAINER" --network "container:$NET_CONTAINER" --memo
   -e FREESWITCH_INGRESS_ENABLED=true -e FREESWITCH_INBOUND_CONFIG_ENABLED=true -e SIP_TRUNK_MODE=ip_auth \
   --entrypoint sh "$IMAGE" -c 'if [ ! -d /a02/conf ]; then cp -a /usr/share/freeswitch/conf/vanilla /a02/conf; fi; exec sh /repo/entrypoint.sh' > "$RUN_DIR/fs-id.txt"
 docker inspect "$FS_CONTAINER" "$PG_CONTAINER" "$NET_CONTAINER" --format '{{.Name}} {{json .HostConfig.NetworkMode}} {{json .HostConfig.PortBindings}}' > "$RUN_DIR/isolation.txt"
+if [[ -n "$maxotel_runtime" ]]; then
+  (
+    while [[ ! -f "$RUN_DIR/restart-switch" ]]; do sleep 0.1; done
+    docker restart "$FS_CONTAINER" > "$RUN_DIR/switch-restart.txt"
+    touch "$RUN_DIR/switch-restarted"
+  ) &
+  restart_worker="$!"
+fi
 PID="$(docker inspect "$NET_CONTAINER" --format '{{.State.Pid}}')"
-if [[ -n "$maxotel_secrets" && ( ! -r "/proc/$PID/ns/net" || "${MAXOTEL_BROWSER_DOCKER:-0}" == 1 ) ]]; then
+if [[ -n "$maxotel_secrets" ]] && { [[ -n "$maxotel_volume" || "${MAXOTEL_BROWSER_DOCKER:-0}" == 1 ]] || ! nsenter --net="/proc/$PID/ns/net" true 2>/dev/null; }; then
   PLAYWRIGHT_IMAGE="mcr.microsoft.com/playwright@sha256:5b8f294aff9041b7191c34a4bab3ac270157a28774d4b0660e9743297b697e48"
   docker image inspect "$PLAYWRIGHT_IMAGE" --format '{{.Id}} {{json .RepoDigests}}' >> "$RUN_DIR/images.txt"
+  browser_runtime=()
+  if [[ -n "$maxotel_volume" ]]; then browser_runtime+=(--mount "type=volume,src=$maxotel_volume,dst=$maxotel_runtime"); fi
   timeout "$timeout_seconds" docker run --rm --init --cap-drop ALL --shm-size 256m \
     --network "container:$NET_CONTAINER" -w "$ROOT_DIR" \
     --mount "type=bind,src=$ROOT_DIR,dst=$ROOT_DIR,readonly" \
     --mount "type=bind,src=$RUN_DIR,dst=$RUN_DIR" \
     --mount "type=bind,src=$maxotel_secrets,dst=$maxotel_secrets,readonly" \
+    "${browser_runtime[@]}" -e MAXOTEL_GATEWAY_DIR="$maxotel_runtime" \
     -e MAXOTEL_TEST_CREDENTIALS="$maxotel_secrets" --entrypoint node \
     "$PLAYWRIGHT_IMAGE" "$probe" "$RUN_DIR"
 else
-  MAXOTEL_TEST_CREDENTIALS="$maxotel_secrets" E02_PG_CONTAINER="$PG_CONTAINER" E02_FS_CONTAINER="$FS_CONTAINER" \
+  MAXOTEL_TEST_CREDENTIALS="$maxotel_secrets" MAXOTEL_GATEWAY_DIR="$maxotel_runtime" E02_PG_CONTAINER="$PG_CONTAINER" E02_FS_CONTAINER="$FS_CONTAINER" \
     timeout "$timeout_seconds" nsenter --net="/proc/$PID/ns/net" "$NODE_BIN" "$probe" "$RUN_DIR" "${mode[@]}"
 fi

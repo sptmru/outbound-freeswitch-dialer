@@ -4044,3 +4044,52 @@ input[type="checkbox"] {
   outline: 2px solid #7c3aed;
   outline-offset: 2px;
 }
+
+.maxotel-admin {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  scroll-margin-top: 85px;
+}
+
+.maxotel-admin p {
+  margin: 0;
+}
+
+.maxotel-table {
+  overflow-x: auto;
+}
+
+.maxotel-table table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.maxotel-table th,
+.maxotel-table td {
+  border-bottom: 1px solid var(--border);
+  padding: 10px 12px;
+  vertical-align: top;
+  text-align: left;
+}
+
+.maxotel-table .row-actions {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
+.maxotel-diagnostic {
+  display: block;
+  max-width: 240px;
+}
+
+.maxotel-form fieldset {
+  display: grid;
+  gap: 10px;
+  max-width: 600px;
+}
+
+.maxotel-admin .maxotel-checkbox {
+  display: flex;
+  align-items: center;
+}

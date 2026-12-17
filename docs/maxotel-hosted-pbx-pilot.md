@@ -1,8 +1,12 @@
 # MaxoTel Hosted PBX Pilot
 
 This plan follows the [MaxoTel inbound routing decision](adr/0004-maxotel-hosted-pbx-inbound-routing.md).
-The integration is implemented and disabled by default. Ring All withdrawal
-still needs provider validation on the pilot route.
+The integration is disabled by default. Staging PR #21 verified automatic
+SIP 180 after admission, exact losing-transaction CANCEL with a SIP 200
+Reason, early caller cancellation and terminal cleanup for the 802/804
+Ring All route. This live result used legacy provisioning. Repeat the provider
+checks for managed extension Contacts after cutover.
+[Staging PR #21](https://github.com/sptmru/outbound-freeswitch-dialer/pull/21)
 
 ## Scope
 
@@ -27,8 +31,8 @@ still needs provider validation on the pilot route.
 
 - Provision a server-owned mapping from each participating Dialler agent to a
   dedicated MaxoTel SIP extension. FreeSWITCH registers the extension. Keep SIP
-  credentials in server configuration and out of browser provisioning and user
-  responses. Use the existing Agent Desk FreeSWITCH connection for browser media.
+  passwords encrypted in PostgreSQL in managed mode. Agent Desk uses its existing
+  FreeSWITCH media connection. [Administrator guide](maxotel-extension-administration.md)
 - Enable agents by extension mapping in the Dialler. Add queues and DIDs in
   MaxoTel. The same admission rules apply to every participating extension.
   Several MaxoTel routes can share an extension. A separate Dialler switch per
@@ -140,7 +144,7 @@ restore the prior destination for the test DID in MaxoTel and verify that route
 with a test call. Disable the affected Dialler mappings for new offers as needed.
 Let active calls finish and let exact call-leg cleanup release their slots.
 Resume expansion after the failed scenario passes on the test route. Add new
-agents, queues, and DIDs in tested cohorts through configuration.
+agents through the Dialler UI and expand queues and DIDs in tested cohorts in MaxoTel.
 
 ## Provider validation
 

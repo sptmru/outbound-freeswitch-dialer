@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type pg from "pg";
+import type { MaxotelRegistrationState } from "@outbound-dialer/shared";
 import { CoalescedTask } from "./coalesced-task.js";
 import type { AppConfig } from "./config.js";
 import { deskTelephony, verifiedDeskContact } from "./desk-sessions.js";
@@ -7,11 +8,11 @@ import { sendFreeSwitchApiCommand } from "./esl.js";
 import { ingressUuid } from "./ingress-journal.js";
 import { withOfferRecipient } from "./inbound-dispatcher.js";
 import { inboundOfferBlockReason } from "./inbound-offer-policy.js";
-import { maxotelConfiguration, type MaxotelConfiguration } from "./maxotel-config.js";
+import { maxotelConfiguration, maxotelGatewayPattern, type MaxotelConfiguration } from "./maxotel-config.js";
+import { maxotelAssignedAgent } from "./maxotel-extensions.js";
 import { maxotelAnsweredElsewhereSql } from "./maxotel-history.js";
 
 const offerSeconds = 15;
-const extensionPattern = /^maxotel-(\d{1,12})$/;
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const sipToken = /^[\x21-\x7e]{1,255}$/;
 const variable = (key: string) => `variable_${key}`;
@@ -34,11 +35,12 @@ function readChannelFields(dump: string) {
 export function maxotelInvite(config: MaxotelConfiguration, uuid: string, dump: string) {
   const fields = readChannelFields(dump);
   const gateway = fields[variable("sip_gateway")] ?? "";
-  const extension = extensionPattern.exec(gateway)?.[1];
+  const parsed = maxotelGatewayPattern.exec(gateway);
+  const extension = parsed?.[1];
   const agentId = extension && config.mappings.get(extension);
   if (
     !extension ||
-    !agentId ||
+    (config.managed ? !parsed?.[2] : Boolean(parsed?.[2]) || !agentId) ||
     fields["unique-id"] !== uuid ||
     fields["call-direction"] !== "inbound" ||
     fields[variable("outbound_dialer_maxotel_ingress")] !== "true" ||
@@ -57,7 +59,10 @@ export function maxotelInvite(config: MaxotelConfiguration, uuid: string, dump: 
   return {
     uuid,
     extension,
-    agentId,
+    agentId: agentId ?? "",
+    gateway: config.managed ? gateway : undefined,
+    receivedAt: Number(fields["caller-channel-created-time"]) / 1000,
+    alive: fields["caller-channel-hangup-time"] === "0",
     caller: /^\+?[0-9]{1,32}$/.test(caller) ? caller : "unknown",
     did: /^\+[1-9][0-9]{6,14}$/.test(did) ? did : null,
     queue: /^[\p{L}\p{N} _.-]{1,100}$/u.test(queue) && queue.trim() ? queue.trim() : null,
@@ -72,90 +77,105 @@ type Invite = NonNullable<ReturnType<typeof maxotelInvite>>;
  * Ignore and Accept. Only a presented call starts a MaxoTel history row.
  */
 export async function admitMaxotelOffer(pool: pg.Pool, invite: Invite, liveEndpoint?: string) {
-  return withOfferRecipient(pool, invite.agentId, [invite.uuid], async (a, desk) => {
-    const db = a.client;
-    const existing = (await db.query("select source from calls where id=$1", [invite.uuid])).rows[0];
-    if (existing) return existing.source === "maxotel";
-    if (a.startPaused || !desk) return false;
-    if (liveEndpoint !== undefined && desk.verified_endpoint !== liveEndpoint) return false;
-    if ((await db.query("select 1 from maxotel_terminal_receipts where leg_uuid=$1", [invite.uuid])).rowCount)
-      return false;
-    const user = (
-      await db.query(
-        "select u.id,u.auth_version from users u join agents a on a.user_id=u.id where a.id=$1",
-        [invite.agentId]
+  return withOfferRecipient(
+    pool,
+    invite.agentId,
+    [invite.uuid],
+    async (a, desk) => {
+      const db = a.client;
+      const existing = (await db.query("select source from calls where id=$1", [invite.uuid])).rows[0];
+      if (existing) return existing.source === "maxotel";
+      if (a.startPaused || !desk) return false;
+      if (
+        invite.gateway &&
+        (await maxotelAssignedAgent(db, invite.extension, invite.gateway, invite.receivedAt)) !==
+          invite.agentId
       )
-    ).rows[0];
-    if (!user) return false;
-    const decision = await a.eligibility({
-      agentId: invite.agentId,
-      userId: user.id,
-      campaignId: null,
-      inbound: true,
-      deskSessionId: desk.id,
-      expectedRevision: desk.revision,
-      bindingGeneration: desk.binding_generation
-    });
-    if (inboundOfferBlockReason(decision, desk.actor_auth_version, user.auth_version)) return false;
-    if (
-      (
+        return false;
+      if (liveEndpoint !== undefined && desk.verified_endpoint !== liveEndpoint) return false;
+      if (
+        (await db.query("select 1 from maxotel_terminal_receipts where leg_uuid=$1", [invite.uuid])).rowCount
+      )
+        return false;
+      const user = (
         await db.query(
-          `select 1 from call_offers where agent_id=$1 and state='pending'
+          "select u.id,u.auth_version from users u join agents a on a.user_id=u.id where a.id=$1",
+          [invite.agentId]
+        )
+      ).rows[0];
+      if (!user) return false;
+      const decision = await a.eligibility({
+        agentId: invite.agentId,
+        userId: user.id,
+        campaignId: null,
+        inbound: true,
+        deskSessionId: desk.id,
+        expectedRevision: desk.revision,
+        bindingGeneration: desk.binding_generation
+      });
+      if (inboundOfferBlockReason(decision, desk.actor_auth_version, user.auth_version)) return false;
+      if (
+        (
+          await db.query(
+            `select 1 from call_offers where agent_id=$1 and state='pending'
        union all select 1 from call_offers o join calls c on c.id=o.call_id
        where o.agent_id=$1 and o.state='ignored' and o.reason='user_ignored' and c.source='maxotel' and c.maxotel_call_key=$2
        union all select 1 from calls where source='maxotel' and maxotel_call_key=$2 and agent_connected_at is not null
        limit 1`,
-          [invite.agentId, invite.callKey]
-        )
-      ).rowCount
-    )
-      return false;
-    if (
-      !(
-        await db.query(
-          `insert into calls(id,source,direction,state,calling_number,called_number,original_did,
-        destination_number,normalized_destination_number,arrived_at,call_recording_enabled,call_recording_status,
-        maxotel_extension,maxotel_dialog_key,maxotel_call_key,maxotel_queue_name)
-       values($1,'maxotel','inbound','received',$2,$3,$3,coalesce($3,$2),coalesce($3,$2),clock_timestamp(),
-        false,'disabled',$4,$5,$6,$7)
-       on conflict do nothing returning id`,
-          [
-            invite.uuid,
-            invite.caller,
-            invite.did,
-            invite.extension,
-            invite.dialogKey,
-            invite.callKey,
-            invite.queue
-          ]
-        )
-      ).rowCount
-    )
-      return false;
-    const participant = (
-      await db.query(
-        "insert into call_participants(call_id,role,joined_at) values($1,'customer',clock_timestamp()) returning id",
-        [invite.uuid]
+            [invite.agentId, invite.callKey]
+          )
+        ).rowCount
       )
-    ).rows[0];
-    await db.query(
-      "insert into call_legs(call_id,type,participant_id,freeswitch_uuid,state) values($1::uuid,'customer',$2,$1::uuid::text,'started')",
-      [invite.uuid, participant.id]
-    );
-    await db.query(
-      `insert into call_offers(call_id,kind,agent_id,attempt,desk_session_id,desk_revision,binding_generation,deadline_at)
+        return false;
+      if (
+        !(
+          await db.query(
+            `insert into calls(id,source,direction,state,calling_number,called_number,original_did,
+        destination_number,normalized_destination_number,arrived_at,call_recording_enabled,call_recording_status,
+        maxotel_extension,maxotel_dialog_key,maxotel_call_key,maxotel_queue_name,maxotel_gateway)
+       values($1,'maxotel','inbound','received',$2,$3,$3,coalesce($3,$2),coalesce($3,$2),clock_timestamp(),
+        false,'disabled',$4,$5,$6,$7,$8)
+       on conflict do nothing returning id`,
+            [
+              invite.uuid,
+              invite.caller,
+              invite.did,
+              invite.extension,
+              invite.dialogKey,
+              invite.callKey,
+              invite.queue,
+              invite.gateway ?? null
+            ]
+          )
+        ).rowCount
+      )
+        return false;
+      const participant = (
+        await db.query(
+          "insert into call_participants(call_id,role,joined_at) values($1,'customer',clock_timestamp()) returning id",
+          [invite.uuid]
+        )
+      ).rows[0];
+      await db.query(
+        "insert into call_legs(call_id,type,participant_id,freeswitch_uuid,state) values($1::uuid,'customer',$2,$1::uuid::text,'started')",
+        [invite.uuid, participant.id]
+      );
+      await db.query(
+        `insert into call_offers(call_id,kind,agent_id,attempt,desk_session_id,desk_revision,binding_generation,deadline_at)
        values($1,'inbound',$2,1,$3,$4,$5,clock_timestamp()+make_interval(secs=>$6))`,
-      [invite.uuid, invite.agentId, desk.id, desk.revision, desk.binding_generation, offerSeconds]
-    );
-    return true;
-  });
+        [invite.uuid, invite.agentId, desk.id, desk.revision, desk.binding_generation, offerSeconds]
+      );
+      return true;
+    },
+    { respectDeploymentDrain: true }
+  );
 }
 
 function eslCommand(config: AppConfig): Command {
   return async (value) => (await sendFreeSwitchApiCommand(config, value, 650)).body.trim();
 }
 
-export function maxotelRegistrationFromStatus(status: string) {
+export function maxotelRegistrationFromStatus(status: string): MaxotelRegistrationState {
   const state = /^[ \t]*State[ \t]+([A-Z_]+)\s*$/m.exec(status)?.[1];
   if (
     /^Invalid Gateway!$/m.test(status) ||
@@ -166,9 +186,10 @@ export function maxotelRegistrationFromStatus(status: string) {
   return state === "REGED" ? "registered" : "unknown";
 }
 
-async function registration(command: Command, extension: string) {
+async function registration(command: Command, gateway: string) {
   try {
-    return maxotelRegistrationFromStatus(await command(`sofia status gateway maxotel-${extension}`));
+    if (!maxotelGatewayPattern.test(gateway)) return "unregistered" as const;
+    return maxotelRegistrationFromStatus(await command(`sofia status gateway ${gateway}`));
   } catch {
     return "unknown" as const;
   }
@@ -179,7 +200,11 @@ export async function maxotelRegistrationStatus(config: AppConfig) {
   const extensions = [];
   if (settings) {
     for (const [extension, agentId] of settings.mappings)
-      extensions.push({ extension, agentId, state: await registration(eslCommand(config), extension) });
+      extensions.push({
+        extension,
+        agentId,
+        state: await registration(eslCommand(config), `maxotel-${extension}`)
+      });
   }
   return { enabled: Boolean(settings), extensions };
 }
@@ -223,7 +248,7 @@ export function startMaxotelIngress(pool: pg.Pool, config: AppConfig, report: ()
     if (!candidates.length) return;
     const known = (
       await pool.query(
-        `select c.id,c.state,c.ended_at,o.state as offer_state,o.agent_id,c.maxotel_extension,
+        `select c.id,c.state,c.ended_at,c.arrived_at,c.maxotel_gateway,o.state as offer_state,o.agent_id,c.maxotel_extension,
          o.deadline_at<=clock_timestamp() as expired,o.reason,
          o.state='pending' and ${maxotelAnsweredElsewhereSql} as answered_elsewhere,
          exists(select 1 from inbound_connection_attempts x where x.call_id=c.id and x.outcome='fallback') as connect_failed
@@ -234,9 +259,9 @@ export function startMaxotelIngress(pool: pg.Pool, config: AppConfig, report: ()
     ).rows;
     const byId = new Map(known.map((row) => [row.id, row]));
     const registrationChecks = new Map<string, ReturnType<typeof registration>>();
-    const registrationState = (extension: string) => {
-      const probe = registrationChecks.get(extension) ?? registration(command, extension);
-      registrationChecks.set(extension, probe);
+    const registrationState = (gateway: string) => {
+      const probe = registrationChecks.get(gateway) ?? registration(command, gateway);
+      registrationChecks.set(gateway, probe);
       return probe;
     };
     for (const uuid of candidates) {
@@ -258,21 +283,26 @@ export function startMaxotelIngress(pool: pg.Pool, config: AppConfig, report: ()
           if (closed.rowCount) await command(`uuid_kill ${uuid} USER_BUSY`);
           continue;
         }
-        if (
-          old.offer_state === "pending" &&
-          (settings.mappings.get(old.maxotel_extension) !== old.agent_id ||
-            (await registrationState(old.maxotel_extension)) === "unregistered")
-        ) {
-          await withOfferRecipient(pool, old.agent_id, [uuid], (a) =>
-            a.client.query(
-              `update call_offers set state='canceled',reason='registration_unavailable',closed_at=clock_timestamp()
-             where call_id=$1 and kind='inbound' and state='pending'`,
-              [uuid]
-            )
-          );
-          // Accept and registration loss can race. Only a closed pending offer
-          // can be refused, so re-read the durable row on the next pass.
-          continue;
+        if (old.offer_state === "pending") {
+          const assigned = (db: pg.Pool | pg.PoolClient) =>
+            settings.managed && old.maxotel_gateway
+              ? maxotelAssignedAgent(db, old.maxotel_extension, old.maxotel_gateway, old.arrived_at.getTime())
+              : settings.mappings.get(old.maxotel_extension);
+          const lost =
+            (await registrationState(old.maxotel_gateway ?? `maxotel-${old.maxotel_extension}`)) ===
+            "unregistered";
+          if (lost || (await assigned(pool)) !== old.agent_id) {
+            await withOfferRecipient(pool, old.agent_id, [uuid], async (a) => {
+              if (!lost && (await assigned(a.client)) === old.agent_id) return;
+              await a.client.query(
+                `update call_offers set state='canceled',reason='registration_unavailable',closed_at=clock_timestamp()
+                 where call_id=$1 and kind='inbound' and state='pending'`,
+                [uuid]
+              );
+            });
+            // Only a durably closed offer can be refused on the next pass.
+            continue;
+          }
         }
         if (old.connect_failed || !["pending", "accepted"].includes(old.offer_state))
           await command(`uuid_kill ${uuid} ${old.expired ? "NO_ANSWER" : "USER_BUSY"}`);
@@ -281,23 +311,23 @@ export function startMaxotelIngress(pool: pg.Pool, config: AppConfig, report: ()
       }
 
       const invite = maxotelInvite(settings, uuid, await command(`uuid_dump ${uuid}`));
-      const state = invite ? await registrationState(invite.extension) : "unregistered";
-      if (!invite || state === "unregistered") {
+      if (!invite) {
         await command(`uuid_kill ${uuid} CALL_REJECTED`);
         continue;
       }
       // A missed initial observation is bounded by the switch's unanswered
       // guard. Do not present an INVITE recovered after its admission window.
-      const fields = readChannelFields(await command(`uuid_dump ${uuid}`));
-      const age = Date.now() - Number(fields["caller-channel-created-time"]) / 1000;
-      if (
-        fields["unique-id"] !== uuid ||
-        fields["caller-channel-hangup-time"] !== "0" ||
-        !Number.isFinite(age) ||
-        age < -1000 ||
-        age > 3500
-      ) {
+      const age = Date.now() - invite.receivedAt;
+      if (!invite.alive || !Number.isFinite(age) || age < -1000 || age > 3500) {
         await command(`uuid_kill ${uuid} NO_ANSWER`);
+        continue;
+      }
+      if (invite.gateway)
+        invite.agentId =
+          (await maxotelAssignedAgent(pool, invite.extension, invite.gateway, invite.receivedAt)) ?? "";
+      const state = await registrationState(invite.gateway ?? `maxotel-${invite.extension}`);
+      if (!invite.agentId || state === "unregistered") {
+        await command(`uuid_kill ${uuid} CALL_REJECTED`);
         continue;
       }
       // Registration refresh and a failed ESL read supply no loss or readiness evidence.

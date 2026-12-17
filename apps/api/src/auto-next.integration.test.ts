@@ -980,7 +980,8 @@ test(
           "maxotel_extension",
           "maxotel_dialog_key",
           "maxotel_call_key",
-          "maxotel_queue_name"
+          "maxotel_queue_name",
+          "maxotel_gateway"
         ]) {
           assert.equal(row[column], null, column);
           delete row[column];

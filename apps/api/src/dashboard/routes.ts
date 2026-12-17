@@ -84,6 +84,7 @@ import { CapacityError } from "../call-capacity.js";
 import { admitNativeCallControl, CallControlError } from "../native-call-control.js";
 import { requireAdmin, requireUser } from "../auth/routes.js";
 import { registerInboundAdminRoutes } from "./inbound-admin.js";
+import { registerMaxotelRoutes } from "./maxotel.js";
 import { registerDeskSessionRoutes } from "./desk-sessions.js";
 import { registerServiceInviteRoutes } from "./service-invites.js";
 import { registerTransferRoutes } from "./transfers.js";
@@ -450,9 +451,11 @@ export function registerDashboardRoutes(
   nativeControls?: { wakeExecutor(operationId: string): Promise<void> },
   nativeSupervisor?: { wakeExecutor(operationId: string): Promise<void> },
   inboundConnection?: { wakeExecutor(operationId: string): Promise<void> },
-  transferConnection?: { wakeExecutor(operationId: string): Promise<void> }
+  transferConnection?: { wakeExecutor(operationId: string): Promise<void> },
+  wakeMaxotel: () => void = () => {}
 ): void {
   registerInboundAdminRoutes(app, config, pool);
+  registerMaxotelRoutes(app, config, pool, wakeMaxotel);
   registerDeskSessionRoutes(app, config, pool);
   registerServiceInviteRoutes(app, config, pool);
   registerCallOfferRoutes(app, config, pool, inboundConnection, transferConnection);

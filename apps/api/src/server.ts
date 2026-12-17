@@ -1,5 +1,7 @@
 import { maxotelConfiguration } from "./maxotel-config.js";
 import { startMaxotelIngress } from "./maxotel-ingress.js";
+import { startMaxotelProvisioning } from "./maxotel-provisioning.js";
+import { assertMaxotelImportReady } from "./maxotel-legacy-import.js";
 import { startIngressReconciler } from "./inbound-ingress.js";
 import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
@@ -74,6 +76,7 @@ let stopInboundConfigurationReconciler: (() => void) | null = null;
 let stopCallRecordingFinalizer: (() => void) | null = null;
 let stopPcapCaptureFinalizer: (() => void) | null = null;
 let stopMaxotelIngress: (() => void) | null = null;
+let maxotelProvisioning: ReturnType<typeof startMaxotelProvisioning> | undefined;
 let stopOfferDispatcher: (() => void) | null = null;
 let coordination: Awaited<ReturnType<typeof createCallCoordinationRuntime>> = null;
 
@@ -155,6 +158,7 @@ app.get("/", async () => ({
 
 async function start() {
   await runMigrations(pool);
+  await assertMaxotelImportReady(pool, config);
   coordination = await createCallCoordinationRuntime(pool, config, app.log);
   registerDashboardRoutes(
     app,
@@ -165,7 +169,8 @@ async function start() {
     coordination?.controls,
     coordination?.supervisor,
     coordination?.connection,
-    coordination?.transfer
+    coordination?.transfer,
+    () => maxotelProvisioning?.wake()
   );
   await runtimeSettings.initialize();
   const migratedSipSecrets = await migrateAgentSipSecretEncryption(pool, config);
@@ -191,6 +196,9 @@ async function start() {
   stopMaxotelIngress = startMaxotelIngress(pool, config, () =>
     app.log.warn("MaxoTel ingress observation deferred")
   );
+  maxotelProvisioning = startMaxotelProvisioning(pool, config, () =>
+    app.log.warn("MaxoTel configuration reconciliation deferred")
+  );
   stopOfferDispatcher =
     coordination?.startDispatcher((error) =>
       app.log.warn({ err: error }, "Inbound offer dispatch deferred")
@@ -214,6 +222,7 @@ const shutdown = async () => {
   stopRetentionScheduler?.();
   stopDatabaseLiveEventListener?.();
   await app.close();
+  await maxotelProvisioning?.stop();
   await coordination?.close();
   await pool.end();
 };

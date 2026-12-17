@@ -1,5 +1,9 @@
 # MaxoTel Hosted PBX pilot runbook
 
+For database-backed extension provisioning and the 802/804 staging
+migration, use the [extension management runbook](maxotel-extension-management.md).
+For daily extension changes use the [administrator guide](../maxotel-extension-administration.md).
+
 ## Prepare the isolated MaxoTel route
 
 1. Confirm with MaxoTel that the customer plan supports FreeSWITCH registering
@@ -15,17 +19,19 @@
    Keep metadata headers blank until their provider attribution and values
    have been confirmed. Use the existing external Sofia profile and outbound
    trunk. Enable only the mapped pilot extensions.
-4. Check **Inbound routing → Check MaxoTel registrations** for both extensions
+4. Check **Inbound routing → MaxoTel Hosted PBX** for both extensions
    before pointing the test DID at the pilot queue. Verify the registration
-   contacts and each agent login. The administrator API returns only the agent
-   IDs, extension numbers and registration states.
+   contacts and each agent login. The administrator API returns public
+   extension status and never returns the SIP password.
 
 ## Run acceptance
 
 Run the disposable full-stack test with `npm run test:maxotel:local`. It builds
 the web client, uses the product API boot and FreeSWITCH entrypoint, and starts
 Chromium, PostgreSQL, a SIP registrar and a PCMU peer in an isolated test
-network. Use Node.js 22+ and Docker. The test can use local Playwright Chromium
+network. Use Node.js 22+ and Docker. Run `npm run test:maxotel:managed`
+for the database-backed path with real Chromium UI operations, SIP Digest
+registration and switch restart coverage. The test can use local Playwright Chromium
 through `nsenter`, or a pinned Playwright Docker image on the same isolated
 network. If the Docker daemon runs with a separate process namespace, the test
 selects the Docker browser automatically. Set `MAXOTEL_BROWSER_DOCKER=1` to
@@ -51,6 +57,11 @@ route. Verify ring groups and direct extensions separately before routing
 traffic through them.
 
 ## Ring All withdrawal
+
+Staging PR #21 confirmed that both admitted legacy legs received automatic 180. MaxoTel sent the losing CANCEL 2.229 ms after the winning INVITE received 200. The losing card and ringtone cleared about 1.54 s after bridge with
+`answered_elsewhere`. A separate early caller hangup produced `canceled` on
+both legs. Repeat these checks after switching to managed Contacts.
+[Staging PR #21](https://github.com/sptmru/outbound-freeswitch-dialer/pull/21)
 
 Run `npm run test:maxotel:local` and inspect the printed directory's
 `maxotel-report.json`. The two Chromium sessions measure DOM removal and the

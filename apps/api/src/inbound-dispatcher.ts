@@ -36,7 +36,8 @@ export async function withOfferRecipient<T>(
   pool: pg.Pool,
   agentId: string,
   extraCallIds: string[],
-  work: (a: CallAdmission, desk: pg.QueryResultRow | undefined) => Promise<T>
+  work: (a: CallAdmission, desk: pg.QueryResultRow | undefined) => Promise<T>,
+  options?: { respectDeploymentDrain: boolean }
 ) {
   const client = await pool.connect();
   try {
@@ -62,6 +63,7 @@ export async function withOfferRecipient<T>(
           client,
           {
             startsCall: true,
+            respectDeploymentDrain: options?.respectDeploymentDrain,
             allowPausedReplay: true,
             agentIds: [agentId],
             campaignIds: found.desk?.campaign_id ? [found.desk.campaign_id] : [],

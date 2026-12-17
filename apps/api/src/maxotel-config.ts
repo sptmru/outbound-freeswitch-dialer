@@ -2,14 +2,15 @@ import { BlockList, isIP } from "node:net";
 import type { AppConfig } from "./config.js";
 import { ingressUuid } from "./ingress-journal.js";
 
-export function maxotelConfiguration(config: AppConfig) {
-  if (!config.MAXOTEL_ENABLED) return null;
-  if (!config.CALL_COORDINATION_ENABLED || !config.FREESWITCH_ESL_ENABLED)
-    throw new Error("MaxoTel requires coordinated call control and ESL");
+export const maxotelExtensionLimit = 40;
+export const maxotelGatewayPattern = /^maxotel-(\d{1,12})(?:-([a-f0-9]{32}))?$/;
+export const maxotelSipUsername = /^[a-zA-Z0-9_.+~-]{1,128}$/;
+export const maxotelSipPassword = /^[\x20-\x7e]{1,256}$/;
 
+export function legacyMaxotelMappings(value: string) {
   const mappings = new Map<string, string>();
   const agents = new Set<string>();
-  for (const mapping of config.MAXOTEL_AGENT_EXTENSIONS.split(",")) {
+  for (const mapping of value ? value.split(",") : []) {
     const [extension, agentId, extra] = mapping.toLowerCase().split(":");
     if (
       !extension ||
@@ -23,7 +24,32 @@ export function maxotelConfiguration(config: AppConfig) {
     mappings.set(extension, agentId!);
     agents.add(agentId!);
   }
-  if (mappings.size > 40) throw new Error("Too many MAXOTEL_AGENT_EXTENSIONS");
+  if (mappings.size > maxotelExtensionLimit) throw new Error("Too many MAXOTEL_AGENT_EXTENSIONS");
+  return mappings;
+}
+
+export function validateManagedMaxotel(config: AppConfig) {
+  if (!config.SIP_SECRET_ENCRYPTION_KEY)
+    throw new Error("Managed MaxoTel requires SIP_SECRET_ENCRYPTION_KEY");
+  const proxy = /^([a-zA-Z0-9.-]{1,253}|\[[a-fA-F0-9:]+\])(?::([1-9][0-9]{0,4}))?$/.exec(
+    config.MAXOTEL_SIP_PROXY
+  );
+  if (!proxy || Number(proxy[2] ?? "5060") > 65535)
+    throw new Error("Invalid MAXOTEL_SIP_PROXY for managed MaxoTel");
+}
+
+export function maxotelConfiguration(config: AppConfig) {
+  if (!config.MAXOTEL_ENABLED) return null;
+  if (!config.CALL_COORDINATION_ENABLED || !config.FREESWITCH_ESL_ENABLED)
+    throw new Error("MaxoTel requires coordinated call control and ESL");
+
+  const managed = config.MAXOTEL_PROVISIONING === "managed";
+  if (managed) validateManagedMaxotel(config);
+  const mappings = managed
+    ? new Map<string, string>()
+    : legacyMaxotelMappings(config.MAXOTEL_AGENT_EXTENSIONS);
+  if (!managed && !mappings.size) throw new Error("Invalid MAXOTEL_AGENT_EXTENSIONS");
+  if (config.PCAP_CAPTURE_ENABLED) throw new Error("MaxoTel requires PCAP_CAPTURE_ENABLED=false");
 
   const trusted = new BlockList();
   for (const cidr of config.MAXOTEL_TRUSTED_CIDRS.split(",")) {
@@ -45,6 +71,7 @@ export function maxotelConfiguration(config: AppConfig) {
     return `variable_sip_h_${name.toLowerCase()}`;
   };
   return {
+    managed,
     mappings,
     trusts(address: string | undefined) {
       const family = ipFamily(address);
