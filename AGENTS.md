@@ -24,6 +24,20 @@ Do not treat plans or documentation as proof that an external SIP call, far-end
 voicemail, restore, or production acceptance test has passed. Those claims need
 runtime evidence from the target environment.
 
+## Agent skills
+
+### Issue tracker
+
+Track issues and specs in GitHub Issues for `sptmru/outbound-freeswitch-dialer`. See [Issue tracker](docs/agents/issue-tracker.md).
+
+### Triage labels
+
+Use the five standard triage state labels. See [Triage labels](docs/agents/triage-labels.md).
+
+### Domain docs
+
+Single-context layout. Read the root glossary and relevant ADRs before exploring the domain. See [Domain docs](docs/agents/domain.md).
+
 ## Repository Map
 
 - `apps/api/`: Fastify API, PostgreSQL access/migrations, ESL orchestration,
