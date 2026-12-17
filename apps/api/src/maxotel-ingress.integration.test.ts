@@ -262,3 +262,64 @@ test("MaxoTel Accept and a simultaneous manual start grant only one interactive 
     await f.cleanup();
   }
 });
+
+test(
+  "MaxoTel serializes correlated Accept without withdrawing a fallback on connection failure",
+  options,
+  async () => {
+    const f = await fixture();
+    try {
+      const user = await f.one(
+        "insert into users(email,name,role,password_hash) values($1,'Bob','agent','fixture') returning id",
+        [`${randomUUID()}@example.test`]
+      );
+      const agent = await f.one(
+        "insert into agents(user_id,sip_username,sip_password_hash,sip_password_encrypted,display_name,registered) values($1,$2,'fixture','fixture','Bob',true) returning id",
+        [user.id, randomUUID()]
+      );
+      const session = await f.one(
+        `insert into agent_desk_sessions(agent_id,campaign_id,binding_generation,sip_username,expires_at,ready,verified_endpoint,verified_generation,verified_at,actor_auth_version)
+       values($1,$2,1,$3,clock_timestamp()+interval '1 hour',true,'sip:bob@127.0.0.1',1,clock_timestamp(),1) returning id`,
+        [agent.id, f.campaignId, randomUUID()]
+      );
+      await f.pool.query("update agent_call_slots set reconciliation_required=false where agent_id=$1", [
+        agent.id
+      ]);
+      const first = await f.incoming();
+      const second = await f.incoming({
+        ...f.invite(),
+        agentId: agent.id,
+        extension: "102",
+        callKey: first.callKey
+      });
+      const accept = [
+        () => acceptInboundOffer(f.pool, f.actor, first.offerId, f.mutation()),
+        () =>
+          acceptInboundOffer(f.pool, { agentId: agent.id, userId: user.id, authVersion: 1 }, second.offerId, {
+            ...f.mutation(),
+            deskSessionId: session.id
+          })
+      ];
+      const results = await Promise.all(accept.map((start) => start()));
+      const winner = results.findIndex((result) => "operationId" in result);
+      assert.notEqual(winner, -1);
+      const other = 1 - winner;
+      assert.deepEqual(results[other], { conflict: "call_outcome_uncertain" });
+      const calls = [first, second];
+      const id = calls[winner]!.uuid;
+      await persistInboundQueueEvent(f.pool, {
+        variable_outbound_dialer_call_id: id,
+        "unique-id": id,
+        "event-name": "CHANNEL_ANSWER",
+        "event-uuid": randomUUID()
+      });
+      assert.deepEqual(await accept[other]!(), { conflict: "call_outcome_uncertain" });
+      assert.equal((await f.offer(calls[other]!.uuid)).state, "pending");
+      await f.end(id, "NORMAL_CLEARING");
+      assert.ok("operationId" in (await accept[other]!()));
+      assert.deepEqual(await accept[winner]!(), results[winner]);
+    } finally {
+      await f.cleanup();
+    }
+  }
+);

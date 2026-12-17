@@ -1,5 +1,14 @@
 import type pg from "pg";
 
+// c and o are the losing call and its offer. A bridge after a real
+// deadline must not turn an earlier unanswered attempt into a pickup.
+export const maxotelAnsweredElsewhereSql = `exists(
+  select 1 from calls winner
+  where winner.source='maxotel' and winner.maxotel_call_key=c.maxotel_call_key
+    and winner.id<>c.id and winner.agent_id<>o.agent_id
+    and winner.agent_connected_at<=o.deadline_at
+)`;
+
 export async function finalizeMaxotelOffer(
   db: pg.PoolClient,
   call: pg.QueryResultRow,
@@ -8,27 +17,16 @@ export async function finalizeMaxotelOffer(
   headers: Record<string, string>
 ) {
   const offer = (
-    await db.query("select agent_id,state,reason from call_offers where call_id=$1 and kind='inbound'", [
-      call.id
-    ])
+    await db.query(
+      `select o.agent_id,o.state,o.reason,${maxotelAnsweredElsewhereSql} as answered_elsewhere
+       from call_offers o join calls c on c.id=o.call_id where o.call_id=$1 and o.kind='inbound'`,
+      [call.id]
+    )
   ).rows[0];
   const canceled =
     headers["hangup-cause"] === "ORIGINATOR_CANCEL" ||
     headers["variable_sip_hangup_disposition"] === "recv_cancel";
   const completed = Boolean(call.agent_connected_at);
-  const elsewhere =
-    !completed &&
-    canceled &&
-    call.maxotel_call_key &&
-    Boolean(
-      (
-        await db.query(
-          `select 1 from calls where source='maxotel' and maxotel_call_key=$1
-      and id<>$2 and agent_id<>$3 and agent_connected_at is not null limit 1`,
-          [call.maxotel_call_key, call.id, offer.agent_id]
-        )
-      ).rowCount
-    );
   let outcome = "canceled";
   let reason = "offer_withdrawn";
   if (completed) {
@@ -48,7 +46,10 @@ export async function finalizeMaxotelOffer(
       ).rowCount;
       reason = agentEnd ? "agent_hung_up" : "call_ended";
     }
-  } else if (elsewhere) {
+  } else if (
+    offer.reason === "answered_elsewhere" ||
+    (offer.answered_elsewhere && (canceled || offer.state === "pending" || offer.state === "expired"))
+  ) {
     outcome = "answered_elsewhere";
     reason = "answered_elsewhere";
   } else if (canceled) {

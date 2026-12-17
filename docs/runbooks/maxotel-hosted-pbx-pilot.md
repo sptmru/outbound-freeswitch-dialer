@@ -50,6 +50,75 @@ Use only provider-generated metadata whose values are stable on the tested
 route. Verify ring groups and direct extensions separately before routing
 traffic through them.
 
+## Ring All withdrawal
+
+Run `npm run test:maxotel:local` and inspect the printed directory's
+`maxotel-report.json`. The two Chromium sessions measure DOM removal and the
+looping audio element's pause event on the same host clock as FreeSWITCH.
+The local regression limit is 2.5 seconds from the confirmed bridge or early
+CANCEL. The 15-second unanswered deadline stays unchanged.
+
+| Local scenario | Evidence and expected behavior                                                                                                                                                                                          |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cancel`       | Distinct dialogs, no provider key. The peer sends CANCEL after bridge. Match Call-ID, top Via branch and numeric CSeq. Expect 200 for CANCEL, 487 for INVITE, `recv_cancel`, `canceled` and no expired-offer increment. |
+| `verified`     | The trusted test peer supplies a unique shared `X-Lab-Call`. No losing CANCEL is sent. Expect `answered_elsewhere`, exact UUID release, no expired-offer increment and no effect on a fresh call from the same caller.  |
+| `no-signal`    | Without a key or CANCEL, the second dialog remains independent. Expect actual expiry, 480 and `not_answered`. This control reproduces the unresolved provider symptom.                                                  |
+| `ring-ready`   | The test issues `uuid_ring_ready` only for admitted pending UUIDs. Check the actual UDP 180 responses. Without a key or CANCEL the losing offer still expires. Production signaling is unchanged.                       |
+
+The ingress Lua script parks the validated channel. The API checks registration,
+Desk readiness and availability before creating an offer. Accept reserves the
+slot and starts the authorized browser service INVITE. The switch checks that
+the exact browser leg answered before answering and bridging the PBX leg.
+Neither Accept nor CHANNEL_ANSWER establishes a winner.
+
+Only configure `MAXOTEL_CALL_ID_HEADER` after verifying the provider's
+[identity guarantees](../environment-configuration.md#maxotel-hosted-pbx).
+For correlated offers a competing Accept returns HTTP 409
+`call_outcome_uncertain` while the first connection is pending. Refresh and
+retry if the first leg fails and the offer is still open. After a confirmed
+bridge the ingress worker rechecks pending siblings under the recipient lock,
+closes them and refuses their exact parked channels. A restart can repeat the
+check using the persisted bridge. The normal terminal evidence path finalizes
+history and cleanup. An independent cancellation without proof of a competing
+bridge remains `canceled`.
+
+### Provider trace request for the pilot
+
+Send only with the deployment owner's approval. Request a filtered transaction
+summary. Do not retain raw traces, authentication headers, registration traffic,
+SDP, or caller numbers.
+
+> Please trace Hosted PBX queue testqueuestaging (20255), Ring All, on
+> 17 December 2026 from 09:41:58 to 09:42:31 UTC. Both INVITEs reached our
+> FreeSWITCH at 09:41:58.457 UTC.
+>
+> - Extension 804, SIP Call-ID `262308f358e4add479cb369c7e680fe7@202.52.129.64:5060`.
+>   We observed the PBX-facing answer at 09:42:02.397 and bridge at 09:42:02.457.
+> - Extension 802, SIP Call-ID `2399e04477484e1c213cb9c54122c5dd@202.52.129.64:5060`.
+>   Our endpoint recorded NO_ANSWER at 09:42:14.177 and an INVITE response
+>   of 480 at 09:42:14.197. We have no received cancellation event.
+>
+> When did the PBX receive the 804 INVITE 200 OK? Did it send CANCEL on
+> 802? Please compare the original 802 INVITE and CANCEL Call-ID, top Via
+> branch and sent-by, numeric CSeq, Request-URI match and destination IP,
+> port and transport. Include UTC timestamps, retransmissions and responses
+> (200 or 481 for CANCEL, 487 or another final status for INVITE). If no
+> CANCEL was sent, which queue condition prevented it? Does receiving only
+> 100 Trying versus 180 Ringing change cancellation after pickup or caller
+> hangup? Can you supply a PBX-generated X-header that is identical across
+> all attempts, unique per original call and protected from caller input?
+> Can this queue try one extension at a time and advance on 486 Busy Here
+> after Busy or Ignore, preserving voicemail fallback?
+
+For a separately authorized retest, compare the PBX trace with a live filtered
+endpoint trace for those exact test dialogs. Use only UTC, direction, transport,
+Call-ID, top Via branch, numeric CSeq, method, status and disposition. Match the
+winning bridge, losing terminal event, offer closure, card disappearance and
+ringtone stop. Repeat for caller abandonment before answer. Verify no open
+legs, unresolved operations, reservations or occupied slots. Consider sequential
+delivery only after the provider confirms the behavior and a pilot test verifies
+Busy, Ignore and voicemail. Do not change routing during diagnosis.
+
 ## Roll back the pilot
 
 Restore the test DID's previous MaxoTel destination and verify it with an

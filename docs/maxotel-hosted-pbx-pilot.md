@@ -1,8 +1,8 @@
 # MaxoTel Hosted PBX Pilot
 
 This plan follows the [MaxoTel inbound routing decision](adr/0004-maxotel-hosted-pbx-inbound-routing.md).
-The pilot scope and behavior are agreed. Implementation and provider validation
-are pending.
+The integration is implemented and disabled by default. Ring All withdrawal
+still needs provider validation on the pilot route.
 
 ## Scope
 
@@ -63,6 +63,13 @@ are pending.
 - If MaxoTel cancels an outstanding offer, record it as canceled. Record that
   another agent answered only when provider or call evidence confirms it. These
   offers do not count as missed calls for that recipient.
+- With a verified provider call ID, simultaneous Accept requests across
+  extensions can start only one connection at a time. While it connects, the
+  other agent can retry after failure. The first confirmed bridge withdraws
+  pending siblings and suppresses further delivery of that provider call.
+  Without a verified ID, the PBX must cancel each outstanding transaction.
+  Follow the [Ring All checks](runbooks/maxotel-hosted-pbx-pilot.md#ring-all-withdrawal)
+  before expanding the pilot.
 
 ## Implementation sequence
 

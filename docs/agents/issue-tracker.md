@@ -4,14 +4,14 @@ Track issues and specs in GitHub Issues for [sptmru/outbound-freeswitch-dialer](
 
 ## Work with issues
 
-| Action | Command after `gh issue --repo sptmru/outbound-freeswitch-dialer` |
-| --- | --- |
-| Publish a ticket or spec | `create --title "Issue title" --body-file BODY_FILE` |
-| Fetch a ticket | `view ISSUE --json number,title,body,labels,comments,assignees,state` |
-| Find open tickets | `list --state open --json number,title,labels,assignees` with `--label` as needed |
-| Comment | `comment ISSUE --body-file BODY_FILE` |
-| Change labels | `edit ISSUE --add-label LABEL` or `edit ISSUE --remove-label LABEL` |
-| Close | Post the resolution as a comment, then run `close ISSUE`. |
+| Action                   | Command after `gh issue --repo sptmru/outbound-freeswitch-dialer`                 |
+| ------------------------ | --------------------------------------------------------------------------------- |
+| Publish a ticket or spec | `create --title "Issue title" --body-file BODY_FILE`                              |
+| Fetch a ticket           | `view ISSUE --json number,title,body,labels,comments,assignees,state`             |
+| Find open tickets        | `list --state open --json number,title,labels,assignees` with `--label` as needed |
+| Comment                  | `comment ISSUE --body-file BODY_FILE`                                             |
+| Change labels            | `edit ISSUE --add-label LABEL` or `edit ISSUE --remove-label LABEL`               |
+| Close                    | Post the resolution as a comment, then run `close ISSUE`.                         |
 
 Read [Triage labels](triage-labels.md) when a skill asks you to use a triage role.
 

@@ -103,6 +103,19 @@ export async function acceptInboundOffer(
       };
       const decision = await a.eligibility(eligibility);
       if (!decision.eligible) return { conflict: decision.reason! };
+      // The common admission lock serializes Accept across separate PBX legs.
+      // Keep the other offer pending until a bridge or a failed attempt is known.
+      if (call.source === "maxotel" && call.maxotel_call_key) {
+        const peer = (
+          await db.query(
+            `select agent_connected_at from calls where source='maxotel' and maxotel_call_key=$1
+             and id<>$2 and (agent_connected_at is not null or (state='connecting' and ended_at is null))
+             order by agent_connected_at nulls last limit 1`,
+            [call.maxotel_call_key, call.id]
+          )
+        ).rows[0];
+        if (peer) return { conflict: peer.agent_connected_at ? "offer_closed" : "call_outcome_uncertain" };
+      }
       const previous = (
         await db.query(
           "select * from inbound_connection_attempts where call_id=$1 order by attempt desc limit 1",

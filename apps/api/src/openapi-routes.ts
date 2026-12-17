@@ -180,7 +180,7 @@ add(
   "POST",
   "/agent/call-offers/:offerId/accept",
   "Accept own inbound or transfer offer",
-  "Atomically claims one winning slot and durable connection intent. Returns connecting before media; only correlated FreeSWITCH bridge evidence confirms connection. Requires the staged native executor dependency.",
+  "Atomically claims one winning slot and durable connection intent. Only a confirmed bridge establishes connection. For verified MaxoTel sibling legs, 409 call_outcome_uncertain leaves the offer pending while another agent connects. Refresh before retrying. A confirmed pickup returns 409 offer_closed on the other pending leg. Requires the staged native executor dependency.",
   {
     params: params("offerId", "Inbound offer identifier"),
     body: ref("AcceptCallOfferRequest"),

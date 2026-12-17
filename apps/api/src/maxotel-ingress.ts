@@ -7,6 +7,7 @@ import { ingressUuid } from "./ingress-journal.js";
 import { withOfferRecipient } from "./inbound-dispatcher.js";
 import { inboundOfferBlockReason } from "./inbound-offer-policy.js";
 import { maxotelConfiguration, type MaxotelConfiguration } from "./maxotel-config.js";
+import { maxotelAnsweredElsewhereSql } from "./maxotel-history.js";
 
 const offerSeconds = 15;
 const extensionPattern = /^maxotel-(\d{1,12})$/;
@@ -100,6 +101,7 @@ export async function admitMaxotelOffer(pool: pg.Pool, invite: Invite) {
           `select 1 from call_offers where agent_id=$1 and state='pending'
        union all select 1 from call_offers o join calls c on c.id=o.call_id
        where o.agent_id=$1 and o.state='ignored' and o.reason='user_ignored' and c.source='maxotel' and c.maxotel_call_key=$2
+       union all select 1 from calls where source='maxotel' and maxotel_call_key=$2 and agent_connected_at is not null
        limit 1`,
           [invite.agentId, invite.callKey]
         )
@@ -211,6 +213,7 @@ export function startMaxotelIngress(pool: pg.Pool, config: AppConfig, report: ()
       await pool.query(
         `select c.id,c.state,c.ended_at,o.state as offer_state,o.agent_id,c.maxotel_extension,
          o.deadline_at<=clock_timestamp() as expired,o.reason,
+         o.state='pending' and ${maxotelAnsweredElsewhereSql} as answered_elsewhere,
          exists(select 1 from inbound_connection_attempts x where x.call_id=c.id and x.outcome='fallback') as connect_failed
        from calls c join call_offers o on o.call_id=c.id and o.kind='inbound'
        where c.source='maxotel' and c.id=any($1::uuid[])`,
@@ -228,6 +231,21 @@ export function startMaxotelIngress(pool: pg.Pool, config: AppConfig, report: ()
       const old = byId.get(uuid);
       if (old) {
         if (old.ended_at || !["received", "connecting"].includes(old.state)) continue;
+        // The polling pass also covers a recovered bridge or a lost wake.
+        // Recheck under the recipient lock before refusing this exact UUID.
+        if (old.answered_elsewhere) {
+          const closed = await withOfferRecipient(pool, old.agent_id, [uuid], (a) =>
+            a.client.query(
+              `update call_offers o set state='canceled',reason='answered_elsewhere',closed_at=clock_timestamp()
+               from calls c where o.call_id=c.id and c.id=$1 and o.agent_id=$2 and o.kind='inbound'
+                 and c.source='maxotel' and c.state='received' and c.ended_at is null
+                 and o.state='pending' and ${maxotelAnsweredElsewhereSql}`,
+              [uuid, old.agent_id]
+            )
+          );
+          if (closed.rowCount) await command(`uuid_kill ${uuid} USER_BUSY`);
+          continue;
+        }
         if (
           old.offer_state === "pending" &&
           (settings.mappings.get(old.maxotel_extension) !== old.agent_id ||

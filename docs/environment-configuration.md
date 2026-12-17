@@ -238,10 +238,13 @@ Set `MAXOTEL_DID_HEADER`, `MAXOTEL_QUEUE_HEADER`, or
 `MAXOTEL_CALL_ID_HEADER` only after confirming the corresponding provider
 generated `X-*` header on the authorized test route. The DID value must be in
 E.164 format. The call ID must be stable across attempts for the same provider
-call and distinct for different calls. Without a verified ID, Dialler deduplicates
-the SIP identity on one extension and treats a new SIP dialog as a new offer.
-A cancellation alone records a canceled offer. A correlated bridge to a
-different agent can establish an answer elsewhere.
+call and distinct for different calls across all mapped extensions and retained
+history. Confirm the PBX overwrites any caller-supplied value. Leave the field
+blank for unverified routes. Configuring the call ID enables cross-extension
+Accept arbitration, withdrawal on confirmed bridge, and repeat suppression.
+A wrong or reused ID can reject unrelated calls. Without this ID each new SIP
+dialog is independent and only an exact cancellation can withdraw another
+ringing leg on behalf of the PBX. See the [Ring All checks](runbooks/maxotel-hosted-pbx-pilot.md#ring-all-withdrawal).
 
 Check the mappings in **Inbound routing → Check MaxoTel registrations** or
 `GET /api/admin/maxotel/extensions`. Follow the

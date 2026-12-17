@@ -195,7 +195,18 @@ async function login(browser, name, campaign, path = "/") {
     };
     const Play = window.HTMLMediaElement.prototype.play;
     window.HTMLMediaElement.prototype.play = function (...args) {
-      if (this.src.startsWith("blob:") && this.loop) window.pilotRings++;
+      if (this.src.startsWith("blob:") && this.loop) {
+        window.pilotRings++;
+        window.pilotRing = this;
+        window.pilotStop = null;
+        this.addEventListener(
+          "pause",
+          () => {
+            window.pilotStop = Date.now();
+          },
+          { once: true }
+        );
+      }
       return Play.apply(this, args);
     };
   });
@@ -417,7 +428,7 @@ try {
   await until(() => registrar.registrations.has("103"), "Unmapped extension registered", 20000);
   assert.equal(new Set(registrar.registrations.values()).size, 3);
   assert.equal(await alice.evaluate(() => fetch("/api/admin/maxotel/extensions").then((r) => r.status)), 403);
-  await pass("Two distinct mapped Digest REGISTER contacts and admin-only status");
+  await pass("Two distinct mapped contacts and admin-only registration status");
 
   async function call(
     extension,
@@ -428,7 +439,9 @@ try {
     const match = contact.match(/^sip:(gw\+maxotel-\d+)@127\.0\.0\.1:(\d+)(?:;|$)/);
     assert.ok(match, "Unexpected registered Contact form");
     let control;
+    const signals = [];
     const result = invite({
+      onSignal: (signal) => signals.push(signal),
       did: match[1],
       port: Number(match[2]),
       gateway: `maxotel-${extension}`,
@@ -446,7 +459,7 @@ try {
     });
     result.catch(() => {});
     await until(() => control, "SIP test peer started");
-    return { result, control };
+    return { result, control, signals };
   }
   async function pending(page) {
     const id = await until(
@@ -486,6 +499,155 @@ try {
     for (const leg of (await pool.query("select freeswitch_uuid from call_legs where call_id=$1", [id])).rows)
       assert.equal(await command(`uuid_exists ${leg.freeswitch_uuid}`), "false");
     return row;
+  }
+
+  async function ringPair(identity) {
+    return Promise.all(
+      [
+        ["101", alice],
+        ["102", bobPage]
+      ].map(async ([extension, page]) => {
+        const peer = await call(extension, { identity });
+        const id = await pending(page);
+        await page.waitForFunction(
+          () => window.pilotRing && !window.pilotRing.paused && window.pilotRing.currentTime > 0
+        );
+        await page.evaluate(() => {
+          window.pilotRemoved = null;
+          const card = window.document.querySelector('[aria-label="Incoming offer"]');
+          const observer = new window.MutationObserver(() => {
+            if (!card.isConnected) {
+              window.pilotRemoved = Date.now();
+              observer.disconnect();
+            }
+          });
+          observer.observe(window.document.body, { childList: true, subtree: true });
+        });
+        return { ...peer, id, page };
+      })
+    );
+  }
+
+  async function withdrawal(leg, since, outcome, limit = 2500) {
+    const { page, signals, id } = leg;
+    await page.waitForFunction(
+      () => window.pilotRemoved && window.pilotStop && window.pilotRing.paused,
+      undefined,
+      { timeout: limit }
+    );
+    const timing = await page.evaluate(
+      (at) => ({ cardMs: window.pilotRemoved - at, ringtoneMs: window.pilotStop - at }),
+      Number(since)
+    );
+    assert.ok(
+      Object.values(timing).every((ms) => ms >= 0 && ms < limit),
+      JSON.stringify(timing)
+    );
+    await expect(accept(page)).toHaveCount(0);
+    const sip = await leg.result;
+    const invite = signals[0];
+    assert.match(invite.branch, /^z9hG4bK/);
+    for (const signal of signals) {
+      assert.equal(signal.callId, sip.callId);
+      assert.equal(signal.branch, invite.branch);
+      assert.match(signal.cseq, /^1 (INVITE|CANCEL)$/);
+    }
+    const canceled = signals.some((s) => s.cseq === "1 CANCEL" && !s.status);
+    if (canceled) {
+      assert.ok(signals.some((s) => s.cseq === "1 CANCEL" && s.status === 200));
+      assert.equal(sip.final, 487);
+    } else assert.ok(sip.final >= 400);
+    const state = await terminal(id, outcome);
+    const event = await until(
+      () =>
+        one(
+          `select raw_json->>'cause' as cause,raw_json->>'disposition' as disposition from call_events
+      where call_id=$1 and customer_leg_uuid=$1::text and freeswitch_event_name='CHANNEL_HANGUP_COMPLETE'`,
+          [id]
+        ),
+      "Sofia terminal disposition"
+    );
+    assert.equal(event.disposition, canceled ? "recv_cancel" : "send_refuse");
+    return { ...timing, signals, terminal: state, event };
+  }
+
+  const earlyPair = await ringPair();
+  for (const leg of earlyPair) leg.control.cancel();
+  await pass("Early caller hangup cancels both independent SIP transactions", {
+    legs: await Promise.all(
+      earlyPair.map((leg) => withdrawal(leg, leg.signals.find((s) => s.cseq === "1 CANCEL").at, "canceled"))
+    )
+  });
+
+  for (const mode of ["cancel", "verified", "no-signal", "ring-ready"]) {
+    const expires = mode === "no-signal" || mode === "ring-ready";
+    const missed = (await liveDesk(alice)).metrics.inboundToday.expiredOffers;
+    const identity = mode === "verified" ? randomUUID() : undefined;
+    const [loser, winner] = await ringPair(identity);
+    loser.control.retransmit();
+    if (mode === "ring-ready") {
+      // Test-only intervention on admitted legs. The peer deliberately sends no CANCEL.
+      for (const leg of [loser, winner]) {
+        assert.match(await command(`uuid_ring_ready ${leg.id}`), /^\+OK/);
+        await until(() => leg.signals.some((s) => s.status === 180), "180 on admitted leg");
+      }
+    }
+    for (const leg of [loser, winner]) assert.ok(!leg.signals.some((s) => s.status === 200));
+    await accept(winner.page).click();
+    const bridge = await until(
+      async () =>
+        (await one("select agent_connected_at from calls where id=$1", [winner.id])).agent_connected_at,
+      "Second agent bridge",
+      12000
+    );
+    assert.ok(winner.signals.some((s) => s.status === 200 && s.cseq === "1 INVITE"));
+    if (mode === "cancel") loser.control.cancel();
+    if (expires) {
+      await delay(1000);
+      await expect(accept(loser.page)).toBeEnabled();
+      assert.equal(await loser.page.evaluate(() => window.pilotRing.paused), false);
+    }
+    const stopped = await withdrawal(
+      loser,
+      bridge,
+      mode === "verified" ? "answered_elsewhere" : mode === "cancel" ? "canceled" : "not_answered",
+      expires ? 17000 : 2500
+    );
+    assert.equal((await liveDesk(alice)).metrics.inboundToday.expiredOffers, missed + Number(expires));
+    if (expires) {
+      assert.equal(
+        loser.signals.some((s) => s.status === 180),
+        mode === "ring-ready"
+      );
+      assert.equal(stopped.terminal.inbound_end_reason, "offer_expired");
+    }
+    if (mode === "cancel") {
+      const sent = loser.signals.find((s) => s.cseq === "1 CANCEL").at;
+      stopped.cardFromCancelMs = stopped.cardMs + Number(bridge) - sent;
+      stopped.ringtoneFromCancelMs = stopped.ringtoneMs + Number(bridge) - sent;
+    }
+    if (mode === "verified") {
+      await noOffer(alice, async () => {
+        const repeat = await call("101", { identity });
+        assert.ok((await repeat.result).final >= 400);
+      });
+      // A different call from the same caller remains eligible during the bridge.
+      await cancelVisible("101", alice);
+      winner.control.cancel();
+      await until(
+        () => winner.signals.some((s) => s.cseq === "1 CANCEL" && s.status),
+        "Late CANCEL response"
+      );
+      assert.equal((await one("select state from calls where id=$1", [winner.id])).state, "agent_connected");
+    }
+    winner.control.hangup();
+    assert.equal((await winner.result).final, 200);
+    await pass(`Ring All: ${mode}`, {
+      bridge,
+      stopped,
+      signals: winner.signals,
+      answeringAgent: await terminal(winner.id, "answered")
+    });
   }
 
   for (const [extension, page, other, endedBy] of [
@@ -529,20 +691,9 @@ try {
           (row) =>
             row.job_result === null || /^[+-](?:OK|ERR)[-a-z A-Z0-9 ]{0,120}$/.test(row.job_result.trim())
         ),
-        api: api.labLogs,
+        apiCodes: api.labLogs.map((entry) => entry.code).filter(Boolean),
         browserSip: page.pilotSip,
-        switchFaults: (await readFile(join(directory, "log/freeswitch.log"), "utf8"))
-          .split("\n")
-          .filter((line) =>
-            /(?:INCOMPATIBLE_DESTINATION|SIP \d+|Bad SDP|no candidate|codec|DTLS|crypto)/i.test(line)
-          )
-          .slice(-25)
-          .map((line) =>
-            accounts
-              .flat()
-              .reduce((safe, token) => (token.length > 4 ? safe.replaceAll(token, "[redacted]") : safe), line)
-          ),
-        sip: peer.control.messages().map((message) => message.first)
+        signals: peer.signals
       };
       throw error;
     });
@@ -575,7 +726,7 @@ try {
     await pass(`Extension ${extension}: manual Accept, decoded bidirectional audio and ${endedBy} hangup`, {
       callId: id,
       sipCallId: sip.callId,
-      sip: sip.messages.map((m) => m.first),
+      signals: peer.signals,
       browserMedia,
       peerMedia,
       terminal: state
@@ -609,12 +760,24 @@ try {
     const repeat = await call("101", { identity: providerIdentity });
     assert.ok((await repeat.result).final >= 400);
   });
+  const nextExtension = await call("102", { identity: providerIdentity });
+  const nextId = await pending(bobPage);
+  await accept(bobPage).click();
+  await until(
+    async () => (await one("select agent_connected_at from calls where id=$1", [nextId])).agent_connected_at,
+    "Next extension after Ignore",
+    12000
+  );
+  nextExtension.control.hangup();
+  assert.equal((await nextExtension.result).final, 200);
+  const nextAgent = await terminal(nextId, "answered");
   const fresh = await call("101");
   const freshId = await pending(alice);
   fresh.control.cancel();
   await fresh.result;
   await pass("Ignore suppresses the confirmed repeat and permits a new call with the same caller ID", {
     ignored,
+    nextAgent,
     fresh: await terminal(freshId, "canceled")
   });
 
@@ -622,11 +785,23 @@ try {
     const peer = await call(extension);
     const sip = await peer.result;
     assert.ok(sip.final >= 400);
-    return { callId: sip.callId, final: sip.final };
+    assert.ok(!peer.signals.some((s) => s.status === 180 || s.status === 200));
+    return { callId: sip.callId, final: sip.final, signals: peer.signals };
   }
   async function cancelVisible(extension, page) {
+    // Slot release and a fresh browser binding are separate prerequisites.
+    await expect
+      .poll(async () => (await liveDesk(page)).coordination?.actions.manualStart.allowed)
+      .toBe(true);
+    await expect
+      .poll(async () => (await registered()).extensions.find((item) => item.extension === extension)?.state)
+      .toBe("registered");
     const peer = await call(extension);
-    const id = await pending(page);
+    const id = await pending(page).catch(async (error) => {
+      const { slot, actions } = (await liveDesk(page)).coordination;
+      report.failedDelivery = { signals: peer.signals, slot: slot.state, ready: actions.manualStart.allowed };
+      throw error;
+    });
     peer.control.cancel();
     assert.equal((await peer.result).final, 487);
     await expect(accept(page)).toHaveCount(0);
@@ -645,35 +820,6 @@ try {
     resumed: await cancelVisible("101", alice)
   });
 
-  const parallelIdentity = randomUUID();
-  const parallelA = await call("101", { identity: parallelIdentity });
-  const parallelB = await call("102", { identity: parallelIdentity });
-  const [parallelAId, parallelBId] = await Promise.all([pending(alice), pending(bobPage)]);
-  await accept(bobPage).click();
-  await until(
-    async () =>
-      (await one("select agent_connected_at from calls where id=$1", [parallelBId])).agent_connected_at,
-    "Confirmed second agent bridge",
-    12000
-  );
-  parallelA.control.cancel();
-  assert.equal((await parallelA.result).final, 487);
-  await expect(accept(alice)).toHaveCount(0);
-  parallelB.control.hangup();
-  assert.equal((await parallelB.result).final, 200);
-  await pass("Parallel delivery only reports answered elsewhere after a correlated bridge", {
-    first: await terminal(parallelAId, "answered_elsewhere"),
-    answeringAgent: await terminal(parallelBId, "answered")
-  });
-
-  const expiring = await call("102");
-  const expiredId = await pending(bobPage);
-  assert.ok((await expiring.result).final >= 400);
-  await expect(accept(bobPage)).toHaveCount(0);
-  await pass("Unanswered offer expires without answering the PBX leg", {
-    terminal: await terminal(expiredId, "not_answered")
-  });
-
   const early = await call("101");
   early.control.cancel();
   const earlySip = await early.result;
@@ -681,7 +827,7 @@ try {
   await expect(accept(alice)).toHaveCount(0);
   await pass("SIP CANCEL before admission", {
     sipCallId: earlySip.callId,
-    sip: earlySip.messages.map((m) => m.first)
+    signals: early.signals
   });
 
   let releaseAuthorization;
@@ -693,8 +839,8 @@ try {
     await barrier;
     await route.continue().catch(() => {});
   });
-  const connecting = await call("101");
-  const connectingId = await pending(alice);
+  const [connecting, fallbackLeg] = await ringPair(randomUUID());
+  const connectingId = connecting.id;
   try {
     await accept(alice).click();
     await Promise.race([
@@ -703,14 +849,34 @@ try {
         throw new Error("Missing browser service INVITE");
       })
     ]);
+    const rejected = bobPage.waitForResponse(
+      (r) => r.url().endsWith("/accept") && r.request().method() === "POST"
+    );
+    await accept(bobPage).click();
+    const conflict = await rejected;
+    assert.equal(conflict.status(), 409);
+    assert.equal((await conflict.json()).code, "call_outcome_uncertain");
+    await expect(accept(bobPage)).toBeEnabled();
+    assert.ok(!connecting.signals.some((s) => s.status === 200));
     connecting.control.cancel();
     assert.equal((await connecting.result).final, 487);
   } finally {
     releaseAuthorization();
     await alice.unroute("**/agent/service-invites/authorize");
   }
-  await pass("CANCEL while the browser service INVITE is awaiting authorization", {
-    terminal: await terminal(connectingId, "canceled")
+  const failedConnection = await terminal(connectingId, "canceled");
+  await accept(bobPage).click();
+  await until(
+    async () =>
+      (await one("select agent_connected_at from calls where id=$1", [fallbackLeg.id])).agent_connected_at,
+    "Fallback after CANCEL during authorization",
+    12000
+  );
+  fallbackLeg.control.hangup();
+  assert.equal((await fallbackLeg.result).final, 200);
+  await pass("Concurrent Accept waits for CANCEL during service INVITE authorization and can retry", {
+    terminal: failedConnection,
+    fallback: await terminal(fallbackLeg.id, "answered")
   });
 
   const answerRace = await call("101");
@@ -876,7 +1042,19 @@ try {
   await expect.poll(registered).toMatchObject({ enabled: false, extensions: [] });
   const historyAfterDisable = await admin.evaluate(() => fetch("/api/admin/calls").then((r) => r.json()));
   assert.ok(historyAfterDisable.items?.some((item) => item.context?.source === "maxotel"));
-  await pass("API restarts with MaxoTel disabled and retains source-aware Call History");
+  const cleanup = await one(`select
+    (select count(*)::int from calls where ended_at is null) as open_calls,
+    (select count(*)::int from call_offers where state='pending') as pending_offers,
+    (select count(*)::int from call_legs where ended_at is null) as live_legs,
+    (select count(*)::int from call_operations where resolved_at is null) as pending_operations,
+    (select count(*)::int from agent_call_slots where state<>'free') as occupied_slots,
+    (select count(*)::int from call_capacity_reservations where state<>'released') as permits`);
+  cleanup.channels = JSON.parse(await command("show channels as json")).row_count;
+  assert.ok(
+    Object.values(cleanup).every((count) => count === 0),
+    JSON.stringify(cleanup)
+  );
+  await pass("Disabled restart retains Call History with no outstanding work or channels", { cleanup });
 } finally {
   await browser?.close();
   web?.closeAllConnections();

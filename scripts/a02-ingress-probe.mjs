@@ -133,6 +133,7 @@ export async function invite({
   frequency,
   callId = `${randomUUID()}@a02.invalid`,
   extraHeaders = [],
+  onSignal,
   control
 }) {
   const sip = dgram.createSocket("udp4");
@@ -200,12 +201,25 @@ export async function invite({
         body
       ].join("\r\n");
       sip.send(data, port, "127.0.0.1");
+      if (onSignal) signal(data);
+    }
+    function signal(data) {
+      const { first, headers } = parseHeaders(data);
+      if (!/^1 (INVITE|CANCEL)$/.test(headers.cseq)) return;
+      onSignal({
+        at: Date.now(),
+        callId: headers["call-id"],
+        branch: headers.via.match(/;branch=([^; ]+)/)?.[1],
+        cseq: headers.cseq,
+        status: first.startsWith("SIP/") ? Number(first.split(" ")[1]) : null
+      });
     }
     let final;
     let bye = false;
     let dialogTarget = uri,
       dialogTo = to;
     sip.on("message", (raw, peer) => {
+      if (onSignal) signal(raw.toString());
       const parsed = parseHeaders(raw.toString());
       messages.push({
         ms: Date.now() - started,
