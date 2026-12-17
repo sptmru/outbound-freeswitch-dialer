@@ -154,7 +154,7 @@ export function parseFreeSwitchEventTimestamp(headers: Record<string, string>): 
   return Number.isFinite(milliseconds) ? new Date(milliseconds) : null;
 }
 
-function decodeFreeSwitchHeader(value: string): string {
+export function decodeFreeSwitchHeader(value: string): string {
   try {
     return decodeURIComponent(value.replaceAll("+", " "));
   } catch {

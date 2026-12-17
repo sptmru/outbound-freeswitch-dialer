@@ -62,11 +62,15 @@ CANCEL. The 15-second unanswered deadline stays unchanged.
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cancel`       | Distinct dialogs, no provider key. The peer sends CANCEL after bridge. Match Call-ID, top Via branch and numeric CSeq. Expect 200 for CANCEL, 487 for INVITE, `recv_cancel`, `canceled` and no expired-offer increment. |
 | `verified`     | The trusted test peer supplies a unique shared `X-Lab-Call`. No losing CANCEL is sent. Expect `answered_elsewhere`, exact UUID release, no expired-offer increment and no effect on a fresh call from the same caller.  |
-| `no-signal`    | Without a key or CANCEL, the second dialog remains independent. Expect actual expiry, 480 and `not_answered`. This control reproduces the unresolved provider symptom.                                                  |
-| `ring-ready`   | The test issues `uuid_ring_ready` only for admitted pending UUIDs. Check the actual UDP 180 responses. Without a key or CANCEL the losing offer still expires. Production signaling is unchanged.                       |
+| `pickup`       | Both admitted legs receive 180. The peer sends CANCEL with `Reason: SIP;cause=200` on the losing transaction. Expect `answered_elsewhere` with no expired-offer increment, even without a shared key.                   |
+| `no-signal`    | Both legs receive 180. Without a key or CANCEL, the second dialog remains independent. Expect actual expiry, 480 and `not_answered`.                                                                                    |
 
 The ingress Lua script parks the validated channel. The API checks registration,
-Desk readiness and availability before creating an offer. Accept reserves the
+Desk readiness and availability before creating an offer. It also checks the
+live WebRTC contact against the verified Desk binding to catch disconnects
+between registration checks. After the offer
+commits, the worker sends `uuid_ring_ready` to that leg. Verify a 180 response
+on each admitted INVITE and no 180 on rejected attempts. Accept reserves the
 slot and starts the authorized browser service INVITE. The switch checks that
 the exact browser leg answered before answering and bridging the PBX leg.
 Neither Accept nor CHANNEL_ANSWER establishes a winner.
@@ -79,8 +83,41 @@ retry if the first leg fails and the offer is still open. After a confirmed
 bridge the ingress worker rechecks pending siblings under the recipient lock,
 closes them and refuses their exact parked channels. A restart can repeat the
 check using the persisted bridge. The normal terminal evidence path finalizes
-history and cleanup. An independent cancellation without proof of a competing
+history and cleanup. A received CANCEL with a SIP 200 Reason identifies an
+answer elsewhere on that transaction. A plain CANCEL without a correlated
 bridge remains `canceled`.
+
+### Staging comparison on 17 December 2026
+
+Two external calls reached queue 20255 on staging release `4550d96`. Both
+agents received an offer. Agent 804 accepted both calls. The provider call
+key was unset. All times below are UTC.
+
+| Attempt  | Extension | SIP Call-ID                                           | Top Via branch           | INVITE CSeq |
+| -------- | --------- | ----------------------------------------------------- | ------------------------ | ----------- |
+| Control  | 804       | `1ca5d7aa0b6f79624b8afa7d7e0f58c6@202.52.129.64:5060` | `z9hG4bKbf47.ece10205.0` | 102         |
+| Control  | 802       | `68c055820adbd0af080743c3042362e7@202.52.129.64:5060` | `z9hG4bK638.5a426117.0`  | 102         |
+| With 180 | 804       | `0b0aafd7362c50b049dcae905570564a@202.52.129.64:5060` | `z9hG4bKc2d.99b273b3.0`  | 102         |
+| With 180 | 802       | `0569d48c5e9aba5838b953763f3bf12f@202.52.129.64:5060` | `z9hG4bKffa5.30bb6f81.0` | 102         |
+
+- At 12:44:42 both INVITEs received only 100 Trying before pickup. The
+  bridge was confirmed at 12:44:47.719. No matching CANCEL was observed
+  at the staging interface. The 802 card disappeared at 12:44:57.533,
+  the ringtone stopped at 12:44:57.535 and the leg returned 480 at
+  12:44:58.046. History showed `not_answered`.
+- On the second call a one-time `uuid_ring_ready` on each admitted leg
+  produced 180 at 12:45:58.236 and 12:45:58.347. FreeSWITCH sent the
+  804 INVITE 200 at 12:46:04.284257. At 12:46:04.286548 the 802 CANCEL
+  matched the 802 INVITE Call-ID, top Via branch, numeric CSeq and Request-URI.
+  Responses were 200 to CANCEL and 487 to INVITE. The API observed
+  `ORIGINATOR_CANCEL` and `recv_cancel`. The card disappeared at 12:46:05.393
+  and the ringtone stopped at 12:46:05.396. The deployed release recorded
+  `canceled` with no additional expired offer.
+
+Repeat after deploying the automated change without manually issuing switch
+commands. Verify the parsed SIP Reason on pickup and ordinary cancellation
+on abandonment. If withdrawal fails again, compare both sides of the
+transaction before attributing a missing packet to the provider.
 
 ### Provider trace request for the pilot
 

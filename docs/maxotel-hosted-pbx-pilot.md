@@ -46,7 +46,9 @@ still needs provider validation on the pilot route.
 - An agent on pause, outside Agent Desk, or missing a fresh verified browser
   binding receives no offer. Resume makes the agent eligible once the Desk is
   ready and the slot is free. Pausing an agent leaves their active call intact.
-- Wait for the agent to accept and for the browser leg to be ready before
+- Send SIP 180 Ringing on the exact parked extension leg after committing an
+  eligible offer. Decline unavailable agents without sending 180. Wait for
+  the agent to accept and for the browser leg to be ready before
   answering the MaxoTel leg. On PBX cancellation or expiry, clear the matching
   pending offer and stop its ringtone. Only the matching call's terminal evidence
   can release an occupied slot.
@@ -60,8 +62,9 @@ still needs provider validation on the pilot route.
   provider evidence identifies it. Add source-aware inbound storage and keep the
   existing identity requirements for calls routed by a Dialler queue. Keep
   MaxoTel queue statistics and voicemail in MaxoTel.
-- If MaxoTel cancels an outstanding offer, record it as canceled. Record that
-  another agent answered only when provider or call evidence confirms it. These
+- Record a received CANCEL with a SIP cause of 200 as answered elsewhere.
+  Record an ordinary cancellation as canceled unless a verified provider
+  call ID links the offer to a confirmed bridge on another extension. These
   offers do not count as missed calls for that recipient.
 - With a verified provider call ID, simultaneous Accept requests across
   extensions can start only one connection at a time. While it connects, the

@@ -132,6 +132,9 @@ test(
       });
       assert.equal(await admitMaxotelOffer(f.pool, tooLate), false);
       assert.equal(await f.one("select id from calls where id=$1", [tooLate.uuid]), undefined);
+      const stale = f.invite();
+      assert.equal(await admitMaxotelOffer(f.pool, stale, "sofia/internal-webrtc/stale"), false);
+      assert.equal(await f.offer(stale.uuid), undefined);
 
       const call = await f.incoming();
       assert.equal(await admitMaxotelOffer(f.pool, call), true);
@@ -242,6 +245,41 @@ for (const order of ["manual first", "accept first", "automatic defers", "automa
     }
   });
 }
+
+test(
+  "Only a received MaxoTel CANCEL with SIP cause 200 proves pickup on another branch",
+  options,
+  async () => {
+    const f = await fixture();
+    try {
+      for (const [disposition, reason, outcome] of [
+        ["recv_cancel", 'SIP;cause=200;text="Call completed elsewhere"', "answered_elsewhere"],
+        ["recv_cancel", "SIP;cause=487", "canceled"],
+        ["recv_cancel", "Q.850;cause=200", "canceled"],
+        ["recv_cancel", "SIP;cause=2001", "canceled"],
+        ["recv_cancel", 'SIP;cause=487;text="SIP;cause=200"', "canceled"],
+        ["send_refuse", "SIP;cause=200", "canceled"]
+      ] as const) {
+        const { uuid } = await f.incoming();
+        const event = {
+          variable_outbound_dialer_call_id: uuid,
+          "unique-id": uuid,
+          "event-name": "CHANNEL_HANGUP",
+          "event-uuid": randomUUID(),
+          "hangup-cause": "ORIGINATOR_CANCEL",
+          variable_sip_hangup_disposition: disposition,
+          variable_sip_reason: encodeURIComponent(reason)
+        };
+        await persistInboundQueueEvent(f.pool, event);
+        await f.end(uuid, "ORIGINATOR_CANCEL");
+        assert.equal((await f.offer(uuid)).state, "canceled");
+        assert.equal((await f.one("select outcome from calls where id=$1", [uuid])).outcome, outcome);
+      }
+    } finally {
+      await f.cleanup();
+    }
+  }
+);
 
 test("MaxoTel Accept and a simultaneous manual start grant only one interactive slot", options, async () => {
   const f = await fixture();

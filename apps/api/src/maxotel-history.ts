@@ -1,4 +1,5 @@
 import type pg from "pg";
+import { decodeFreeSwitchHeader } from "./call-observability.js";
 
 // c and o are the losing call and its offer. A bridge after a real
 // deadline must not turn an earlier unanswered attempt into a pickup.
@@ -48,6 +49,12 @@ export async function finalizeMaxotelOffer(
     }
   } else if (
     offer.reason === "answered_elsewhere" ||
+    // A SIP 200 Reason on the exact received CANCEL reports pickup elsewhere
+    // even when the PBX forks into dialogs with independent Call-IDs.
+    (headers["variable_sip_hangup_disposition"] === "recv_cancel" &&
+      /^SIP\s*;\s*cause\s*=\s*200\s*(?:;|$)/i.test(
+        decodeFreeSwitchHeader(headers["variable_sip_reason"] ?? "")
+      )) ||
     (offer.answered_elsewhere && (canceled || offer.state === "pending" || offer.state === "expired"))
   ) {
     outcome = "answered_elsewhere";

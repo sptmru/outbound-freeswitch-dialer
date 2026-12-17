@@ -288,7 +288,7 @@ export async function invite({
       retransmit: sendInvite,
       messages: () => messages,
       packets: () => packets,
-      cancel: () => send("CANCEL", uri, 1, to),
+      cancel: (reason) => send("CANCEL", uri, 1, to, reason ? [`Reason: ${reason}`] : []),
       hangup: () => send("BYE", dialogTarget, 2, dialogTo, [], "", `z9hG4bK${randomUUID()}`)
     });
     const deadline = Date.now() + timeoutMs;

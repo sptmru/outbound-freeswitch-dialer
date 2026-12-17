@@ -509,6 +509,11 @@ try {
       ].map(async ([extension, page]) => {
         const peer = await call(extension, { identity });
         const id = await pending(page);
+        await until(
+          () => peer.signals.some((s) => s.status === 180 && s.cseq === "1 INVITE"),
+          "180 on admitted leg"
+        );
+        assert.ok(!peer.signals.some((s) => s.status === 200));
         await page.waitForFunction(
           () => window.pilotRing && !window.pilotRing.paused && window.pilotRing.currentTime > 0
         );
@@ -579,19 +584,12 @@ try {
     )
   });
 
-  for (const mode of ["cancel", "verified", "no-signal", "ring-ready"]) {
-    const expires = mode === "no-signal" || mode === "ring-ready";
+  for (const mode of ["cancel", "pickup", "verified", "no-signal"]) {
+    const expires = mode === "no-signal";
     const missed = (await liveDesk(alice)).metrics.inboundToday.expiredOffers;
     const identity = mode === "verified" ? randomUUID() : undefined;
     const [loser, winner] = await ringPair(identity);
     loser.control.retransmit();
-    if (mode === "ring-ready") {
-      // Test-only intervention on admitted legs. The peer deliberately sends no CANCEL.
-      for (const leg of [loser, winner]) {
-        assert.match(await command(`uuid_ring_ready ${leg.id}`), /^\+OK/);
-        await until(() => leg.signals.some((s) => s.status === 180), "180 on admitted leg");
-      }
-    }
     for (const leg of [loser, winner]) assert.ok(!leg.signals.some((s) => s.status === 200));
     await accept(winner.page).click();
     const bridge = await until(
@@ -602,6 +600,7 @@ try {
     );
     assert.ok(winner.signals.some((s) => s.status === 200 && s.cseq === "1 INVITE"));
     if (mode === "cancel") loser.control.cancel();
+    if (mode === "pickup") loser.control.cancel('SIP;cause=200;text="Call completed elsewhere"');
     if (expires) {
       await delay(1000);
       await expect(accept(loser.page)).toBeEnabled();
@@ -610,18 +609,14 @@ try {
     const stopped = await withdrawal(
       loser,
       bridge,
-      mode === "verified" ? "answered_elsewhere" : mode === "cancel" ? "canceled" : "not_answered",
+      expires ? "not_answered" : mode === "cancel" ? "canceled" : "answered_elsewhere",
       expires ? 17000 : 2500
     );
     assert.equal((await liveDesk(alice)).metrics.inboundToday.expiredOffers, missed + Number(expires));
     if (expires) {
-      assert.equal(
-        loser.signals.some((s) => s.status === 180),
-        mode === "ring-ready"
-      );
       assert.equal(stopped.terminal.inbound_end_reason, "offer_expired");
     }
-    if (mode === "cancel") {
+    if (mode === "cancel" || mode === "pickup") {
       const sent = loser.signals.find((s) => s.cseq === "1 CANCEL").at;
       stopped.cardFromCancelMs = stopped.cardMs + Number(bridge) - sent;
       stopped.ringtoneFromCancelMs = stopped.ringtoneMs + Number(bridge) - sent;
@@ -823,6 +818,7 @@ try {
   const early = await call("101");
   early.control.cancel();
   const earlySip = await early.result;
+  assert.ok(!early.signals.some((s) => s.cseq === "1 INVITE" && (s.status === 180 || s.status === 200)));
   assert.equal(earlySip.final, 487);
   await expect(accept(alice)).toHaveCount(0);
   await pass("SIP CANCEL before admission", {
@@ -986,6 +982,7 @@ try {
   });
   const availableDuringLoss = await cancelVisible("102", bobPage);
   await bobPage.getByRole("button", { name: "Log out" }).click();
+  await expect(bobPage.getByLabel("Email")).toBeVisible();
   await bobPage.context().close();
   await decline("102");
   const onLoss = await startOutbound(alice);

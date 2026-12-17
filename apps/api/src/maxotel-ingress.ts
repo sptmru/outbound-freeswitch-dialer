@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type pg from "pg";
 import { CoalescedTask } from "./coalesced-task.js";
 import type { AppConfig } from "./config.js";
+import { deskTelephony, verifiedDeskContact } from "./desk-sessions.js";
 import { sendFreeSwitchApiCommand } from "./esl.js";
 import { ingressUuid } from "./ingress-journal.js";
 import { withOfferRecipient } from "./inbound-dispatcher.js";
@@ -70,12 +71,13 @@ type Invite = NonNullable<ReturnType<typeof maxotelInvite>>;
 /** One transaction shares the recipient and call locks with outbound, Pause,
  * Ignore and Accept. Only a presented call starts a MaxoTel history row.
  */
-export async function admitMaxotelOffer(pool: pg.Pool, invite: Invite) {
+export async function admitMaxotelOffer(pool: pg.Pool, invite: Invite, liveEndpoint?: string) {
   return withOfferRecipient(pool, invite.agentId, [invite.uuid], async (a, desk) => {
     const db = a.client;
     const existing = (await db.query("select source from calls where id=$1", [invite.uuid])).rows[0];
     if (existing) return existing.source === "maxotel";
     if (a.startPaused || !desk) return false;
+    if (liveEndpoint !== undefined && desk.verified_endpoint !== liveEndpoint) return false;
     if ((await db.query("select 1 from maxotel_terminal_receipts where leg_uuid=$1", [invite.uuid])).rowCount)
       return false;
     const user = (
@@ -193,6 +195,15 @@ export function startMaxotelIngress(pool: pg.Pool, config: AppConfig, report: ()
     return () => {};
   }
   const command = eslCommand(config);
+  const telephony = deskTelephony(config);
+  const ringing = new Set<string>();
+  const ring = async (uuid: string) => {
+    if (ringing.has(uuid)) return;
+    // MaxoTel may leave a Ring All branch open if it only received 100 Trying.
+    // Retry an unconfirmed command on discovery while the offer is still pending.
+    if ((await command(`uuid_ring_ready ${uuid}`)).startsWith("+OK")) ringing.add(uuid);
+    else report();
+  };
   let nextPrune = 0;
   const task = new CoalescedTask(async () => {
     if (Date.now() >= nextPrune) {
@@ -208,6 +219,7 @@ export function startMaxotelIngress(pool: pg.Pool, config: AppConfig, report: ()
           row.context === "maxotel-ingress" && row.direction === "inbound" && ingressUuid.test(row.uuid ?? "")
       )
       .map((row: { uuid: string }) => row.uuid);
+    for (const uuid of ringing) if (!candidates.includes(uuid)) ringing.delete(uuid);
     if (!candidates.length) return;
     const known = (
       await pool.query(
@@ -264,6 +276,7 @@ export function startMaxotelIngress(pool: pg.Pool, config: AppConfig, report: ()
         }
         if (old.connect_failed || !["pending", "accepted"].includes(old.offer_state))
           await command(`uuid_kill ${uuid} ${old.expired ? "NO_ANSWER" : "USER_BUSY"}`);
+        else if (old.offer_state === "pending" && old.state === "received" && !old.expired) await ring(uuid);
         continue;
       }
 
@@ -289,7 +302,18 @@ export function startMaxotelIngress(pool: pg.Pool, config: AppConfig, report: ()
       }
       // Registration refresh and a failed ESL read supply no loss or readiness evidence.
       if (state === "unknown") continue;
-      if (!(await admitMaxotelOffer(pool, invite))) await command(`uuid_kill ${uuid} USER_BUSY`);
+      // The browser can disconnect before the next Desk reconciliation pass.
+      // Probe outside the admission lock and fence the contact under that lock.
+      const desk = (
+        await pool.query(
+          "select sip_username from agent_desk_sessions where agent_id=$1 and revoked_at is null and ready",
+          [invite.agentId]
+        )
+      ).rows[0];
+      const endpoint =
+        desk && verifiedDeskContact(await telephony.lookup(desk.sip_username), desk.sip_username);
+      if (endpoint && (await admitMaxotelOffer(pool, invite, endpoint))) await ring(uuid);
+      else await command(`uuid_kill ${uuid} USER_BUSY`);
     }
   }, report);
   const timer = setInterval(() => task.request(), 200);
