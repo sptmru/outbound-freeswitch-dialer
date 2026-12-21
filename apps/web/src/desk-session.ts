@@ -1,4 +1,4 @@
-import { createDeskSession, leaveDeskSession, updateDeskSession } from "./api";
+import { createDeskSession, fetchAgentDesk, leaveDeskSession, updateDeskSession } from "./api";
 import type { CallOfferSnapshot } from "@outbound-dialer/shared";
 import type {
   CreateDeskSessionRequest,
@@ -48,6 +48,7 @@ export class DeskSessionController {
   private closed = false;
   private controlConfirmed = false;
   private registered = false;
+  private lostControl = false;
   private pending: UpdateDeskSessionRequest | null = null;
   private chain: Promise<unknown> = Promise.resolve();
   private campaignId: string | null;
@@ -56,7 +57,8 @@ export class DeskSessionController {
     control: DeskControl,
     private readonly changed: (session: DeskSessionSnapshot | null) => void,
     private readonly api = defaultApi,
-    private readonly recoveredSession: DeskSessionSnapshot | null = null
+    private readonly recoveredSession: DeskSessionSnapshot | null = null,
+    private readonly onVacant?: () => boolean
   ) {
     this.campaignId = control.campaignId;
     this.createInput = {
@@ -102,6 +104,10 @@ export class DeskSessionController {
   heartbeat(): Promise<void> {
     const next = this.chain.then(async () => {
       if (this.closed || !this.session) return;
+      if (this.lostControl) {
+        await this.checkVacancy();
+        return;
+      }
       this.pending ??= {
         deskSessionId: this.session.id,
         expectedRevision: this.session.revision,
@@ -122,6 +128,12 @@ export class DeskSessionController {
         // It is safe to issue a new key only after that rejection, never on HTTP loss.
         if (error && typeof error === "object" && "body" in error) {
           const body = error.body as { code?: string; session?: DeskSessionSnapshot };
+          if (body?.code === "not_controller") {
+            this.lostControl = true;
+            this.pending = null;
+            await this.checkVacancy();
+            return;
+          }
           if (
             body?.code === "revision_conflict" &&
             body.session?.id === this.session.id &&
@@ -137,6 +149,19 @@ export class DeskSessionController {
     this.chain = next.catch(() => {});
     return next;
   }
+  private async checkVacancy() {
+    if (this.closed || !this.onVacant || !this.session) return;
+    const desk = await fetchAgentDesk(this.campaignId);
+    if (this.closed || !desk.coordination) return;
+    const { session, slot } = desk.coordination;
+    if (session && deskIdentity(session) !== deskIdentity(this.session)) {
+      // Another tab took control. Never compete with it, even after it leaves.
+      this.session = null;
+      return;
+    }
+    if (session || slot.state !== "free" || desk.activeCall) return;
+    if (this.onVacant()) this.session = null;
+  }
   private accept(result: DeskSessionResponse) {
     this.session = result.session;
     this.controlConfirmed = true;
@@ -151,7 +176,7 @@ export class DeskSessionController {
     this.closed = true;
     this.changed(null);
     await this.chain;
-    if (!this.recoveredSession) await this.leave();
+    if (!this.recoveredSession && !this.lostControl) await this.leave();
   }
   private async leave() {
     if (!this.session) return;

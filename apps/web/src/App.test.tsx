@@ -300,6 +300,22 @@ describe("App Agent Desk empty states", () => {
     expect(apiMocks.fetchAgentDesk).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps polling after the call card disappears until the slot is released without SSE", async () => {
+    const free = coordinatedDesk();
+    free.coordination!.offer = null;
+    const waiting = structuredClone(free);
+    waiting.coordination!.slot.state = "uncertain";
+    waiting.coordination!.actions.manualStart.allowed = false;
+    apiMocks.fetchMe.mockResolvedValue({ user: free.user });
+    apiMocks.fetchAgentDesk.mockResolvedValueOnce(waiting).mockResolvedValue(free);
+    apiMocks.useSoftphoneRegistration.mockReturnValue(readyPhone(free));
+    render(<App />);
+    const button = await screen.findByRole("button", { name: "Start next call" });
+    expect(button).toBeDisabled();
+    await waitFor(() => expect(button).toBeEnabled(), { timeout: 3500 });
+    expect(apiMocks.fetchAgentDesk).toHaveBeenCalledTimes(2);
+  });
+
   it("refreshes a connecting inbound call when browser audio starts", async () => {
     const connecting = coordinatedDesk();
     connecting.activeCall = activeCallRow({ state: "connecting", status: "dialing" });

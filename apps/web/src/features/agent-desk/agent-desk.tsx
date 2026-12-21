@@ -235,7 +235,6 @@ export function AgentDesk({
         } else {
           setDismissedOfferId(desk.coordination?.offer?.id ?? null);
           softphone.startBrowserRingback();
-          setNotice("Starting call…");
         }
         await refreshDesk();
         if (result.status === "deferred") return "deferred";

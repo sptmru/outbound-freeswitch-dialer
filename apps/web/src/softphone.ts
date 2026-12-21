@@ -203,6 +203,7 @@ export function useSoftphoneRegistration(
   const deskSessionRef = useRef<DeskSessionSnapshot | null>(null);
   const deskControllerRef = useRef<DeskSessionController | null>(null);
   const occupiedAtSetup = useRef(false);
+  const reclaimVacantDesk = useRef(false);
   const [registrationAttempt, setRegistrationAttempt] = useState(0);
   const deskControlRef = useRef(deskControl);
   deskControlRef.current = deskControl;
@@ -591,19 +592,38 @@ export function useSoftphoneRegistration(
     }
 
     const control = deskControlRef.current;
+    const reclaim = reclaimVacantDesk.current;
+    reclaimVacantDesk.current = false;
     occupiedAtSetup.current = control?.occupied === true;
     const restored = occupiedAtSetup.current ? restoreDeskIdentity(user.id, control?.session) : null;
     const deskController =
       control && (!occupiedAtSetup.current || restored)
         ? new DeskSessionController(
-            restored ? { ...control, campaignId: restored.campaignId } : control,
+            restored
+              ? { ...control, campaignId: restored.campaignId }
+              : reclaim
+                ? { ...control, expectedRevision: null }
+                : control,
             (session) => {
               if (session) rememberDeskIdentity(user.id, session);
               deskSessionRef.current = session;
               setDeskSession(session);
             },
             undefined,
+            restored,
             restored
+              ? undefined
+              : () => {
+                  if (
+                    registrationGenerationRef.current !== generation ||
+                    invitationRef.current ||
+                    deskControlRef.current?.occupied
+                  )
+                    return false;
+                  reclaimVacantDesk.current = true;
+                  setRegistrationAttempt((attempt) => attempt + 1);
+                  return true;
+                }
           )
         : null;
     deskControllerRef.current = deskController;

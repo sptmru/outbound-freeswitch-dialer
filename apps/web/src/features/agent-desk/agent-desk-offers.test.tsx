@@ -332,6 +332,25 @@ describe("E03 Agent Desk offers", () => {
     expect(fetchAgentDesk).toHaveBeenCalled();
     expect(view.phone.startBrowserRingback).not.toHaveBeenCalled();
   });
+  it("uses a renewed lease at the same revision without bypassing server permissions", () => {
+    const desk = coordinatedDesk();
+    desk.coordination!.offer = null;
+    const phone = readyPhone(structuredClone(desk));
+    desk.coordination!.session!.expiresAt = new Date(Date.now() - 1000).toISOString();
+    const view = mount(desk, phone);
+    const button = screen.getByRole("button", { name: "Start next call" });
+    expect(button).toBeEnabled();
+    phone.deskSession!.revision = "2";
+    expect(controllerMutation(desk, phone)).toBeNull();
+    phone.deskSession!.revision = "1";
+    const blocked = structuredClone(desk);
+    blocked.coordination!.actions.manualStart.allowed = false;
+    view.snapshot(blocked);
+    expect(button).toBeDisabled();
+    phone.deskSession!.expiresAt = desk.coordination!.session!.expiresAt;
+    expect(controllerMutation(desk, phone)).toBeNull();
+  });
+
   it("E03.4 server action availability and exact controller gate starts without treating a pending offer as occupancy", () => {
     const desk = coordinatedDesk();
     const phone = readyPhone(desk);

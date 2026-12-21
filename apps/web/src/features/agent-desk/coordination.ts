@@ -42,7 +42,13 @@ export function ownedDeskMutation(
     session.revision !== desk.coordination?.revision
   )
     return null;
-  const current = BigInt(localSession.revision) > BigInt(session.revision) ? localSession : session;
+  // A heartbeat can extend the lease without changing the Desk revision.
+  const current =
+    BigInt(localSession.revision) > BigInt(session.revision) ||
+    (localSession.revision === session.revision &&
+      Date.parse(localSession.expiresAt) > Date.parse(session.expiresAt))
+      ? localSession
+      : session;
   if (Date.parse(current.expiresAt) <= Date.now()) return null;
   return {
     deskSessionId: session.id,

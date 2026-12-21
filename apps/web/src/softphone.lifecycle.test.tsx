@@ -4,6 +4,7 @@ import type { PublicUser } from "./types";
 
 const mocks = vi.hoisted(() => ({
   fetchProvisioning: vi.fn(),
+  fetchDesk: vi.fn(),
   authorizeInvite: vi.fn(),
   createHandler: vi.fn(),
   closeHandler: vi.fn(),
@@ -28,6 +29,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("./api", () => ({
   fetchSoftphoneProvisioning: mocks.fetchProvisioning,
+  fetchAgentDesk: mocks.fetchDesk,
   authorizeServiceInvite: mocks.authorizeInvite,
   createDeskSession: mocks.createDesk,
   updateDeskSession: mocks.updateDesk,
@@ -306,6 +308,42 @@ describe("softphone registration lifecycle", () => {
     await waitFor(() => expect(mocks.register).toHaveBeenCalled());
     return { ...hook, session };
   }
+  it.each(["vacant", "other tab"] as const)("checks ownership after not_controller (%s)", async (mode) => {
+    const intervals = vi.spyOn(window, "setInterval");
+    const { session, unmount } = await nativePhone({ expectedRevision: "9", occupied: false });
+    const tick = intervals.mock.calls.find(([, delay]) => delay === 5000)?.[0];
+    intervals.mockRestore();
+    if (typeof tick !== "function") throw new Error("Missing desk heartbeat");
+    const waiting = coordinatedDesk();
+    waiting.coordination!.session = null;
+    waiting.coordination!.slot.state = "uncertain";
+    const next = coordinatedDesk();
+    if (mode === "vacant") next.coordination!.session = null;
+    mocks.fetchDesk.mockResolvedValueOnce(waiting).mockResolvedValueOnce(next);
+    mocks.updateDesk.mockRejectedValueOnce({ body: { code: "not_controller" } });
+    await act(async () => mocks.registerers[0].stateListener?.("Registered"));
+    expect(mocks.fetchDesk).toHaveBeenCalledTimes(1);
+    expect(mocks.createDesk).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      tick();
+    });
+    expect(mocks.fetchDesk).toHaveBeenCalledTimes(2);
+    if (mode === "vacant") {
+      expect(mocks.createDesk).toHaveBeenCalledTimes(2);
+      expect(mocks.createDesk).toHaveBeenLastCalledWith(expect.objectContaining({ expectedRevision: null }));
+      expect(mocks.register).toHaveBeenCalledTimes(2);
+    } else {
+      expect(next.coordination!.session!.id).not.toBe(session.id);
+      await act(async () => {
+        tick();
+      });
+      expect(mocks.createDesk).toHaveBeenCalledTimes(1);
+      expect(mocks.fetchDesk).toHaveBeenCalledTimes(2);
+    }
+    expect(mocks.leaveDesk).not.toHaveBeenCalled();
+    unmount();
+  });
+
   it("only assigns gathered inbound candidates to the matching authorized dialog", async () => {
     const incoming = serviceInvitation();
     incoming.headers["X-Outbound-Dialer-Invite-Kind"] = "inbound";

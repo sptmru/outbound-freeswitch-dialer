@@ -343,11 +343,13 @@ export function App() {
     phoneSession.endpointVerified &&
     !!desk?.coordination &&
     BigInt(phoneSession.revision) > BigInt(desk.coordination.revision);
+  // The call card can disappear before the server releases the agent slot.
+  const awaitingRelease = !!phoneUser && !!desk?.coordination && desk.coordination.slot.state !== "free";
   const inboundAudioStarted =
     desk?.activeCall?.state === "connecting" && softphoneRuntime.audioPlaybackState === "playing";
 
   useEffect(() => {
-    if (!user || (!desk?.activeCall && !pendingOfferId && !projectionBehindPhone)) {
+    if (!user || (!desk?.activeCall && !pendingOfferId && !projectionBehindPhone && !awaitingRelease)) {
       return undefined;
     }
 
@@ -407,6 +409,7 @@ export function App() {
     selectedCampaignId,
     user,
     inboundAudioStarted,
+    awaitingRelease,
     projectionBehindPhone,
     pendingOfferId
   ]);

@@ -45,6 +45,7 @@ Only nginx is intended as the public HTTP entrypoint. Grafana is routed by hostn
 
 - React/Vite agent and administrator UI.
 - SIP.js agent softphone registration over WSS, started only on Agent Desk. A separate admin supervisor softphone exists only on **Live calls**; listen-only answers use receive-only audio constraints and microphone capture begins only for whisper/join.
+- Agent Desk renews its controller lease every five seconds. At the same session ID, binding generation and revision, the later server expiry from the heartbeat or desk snapshot applies. The desk polls every two seconds while a call slot remains occupied, even after the call card disappears. After `not_controller`, the browser waits for a vacant desk and a free slot before registering with `expectedRevision: null`. A different controller stops recovery in the old tab. The browser never releases a server slot on a timer.
 - Agent Desk keeps audio-device and microphone-processing preferences in browser storage. The selected input is passed into SIP.js capture constraints, the selected output is applied with the browser `setSinkId` capability when available, and the readiness check analyzes a short local microphone sample plus ICE candidate gathering without persisting raw audio.
 - Credentialed REST calls and `EventSource` subscription to `/agent/events`.
 - Periodic HTTP refresh remains as fallback because SSE carries invalidation hints, not full state.
