@@ -83,6 +83,7 @@ describe("E03 Agent Desk offers", () => {
     const desk = coordinatedDesk();
     const view = mount(desk);
     await waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+    expect(play.mock.contexts[0]).toHaveProperty("volume", 0.8);
     view.snapshot(structuredClone(desk));
     view.snapshot(structuredClone(desk));
     expect(acceptCallOffer).not.toHaveBeenCalled();

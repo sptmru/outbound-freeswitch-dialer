@@ -28,7 +28,7 @@ function useOfferRingtone(id: string | undefined, outputId: string) {
       url = URL.createObjectURL(createRingbackWaveBlob());
       audio = new Audio(url);
       audio.loop = true;
-      audio.volume = 0.2;
+      audio.volume = 0.8;
       audioRef.current = audio;
       const sink = audio as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
       void (outputId && sink.setSinkId ? sink.setSinkId(outputId).catch(() => undefined) : Promise.resolve())

@@ -19,7 +19,8 @@ The countdown uses the existing offer deadline; it does not invent a caller arri
 or elapsed queue-wait timestamp absent from the contract.
 
 The mounted card owns one bounded-by-deadline audio element, using the selected
-speaker where supported. Repeated snapshots do not restart it. Ignore, local
+speaker where supported. Inbound and transfer offers ring at 80% of the audio
+element's maximum volume. Repeated snapshots do not restart it. Ignore, local
 expiry, another winner, a committed manual start or Desk exit stops it. Autoplay
 failure leaves visible Accept/Ignore and an explicit **Enable ringtone** action.
 Local expiry only hides the expired card and refetches; the server remains expiry
