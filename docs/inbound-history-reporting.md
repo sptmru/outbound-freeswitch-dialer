@@ -146,3 +146,14 @@ audio element's presence.
 H03.1–H03.3 are complete at their required DB/API/B reporting levels. No real
 browser WebRTC, FS call path, provider, load, hosted CI, deployment/rollback or
 production acceptance is claimed. H02's human listening gate remains open.
+
+## Personal call history
+
+`GET /agent/calls` uses the authenticated user's agent identity. It includes calls owned by that agent and calls in which they participated as an agent, once per call. Receiving an offer alone does not grant access. The response excludes other agents' intervals, recordings, exports, and technical details. Administrator history remains separate.
+
+Omit both dates for today or pass inclusive `from` and `to` dates in YYYY-MM-DD format. The reporting day follows PostgreSQL's time zone, returned as `timeZone`. Optional filters are `direction` and `outcome`. Pages start at 1 and default to 25 rows, with a maximum `pageSize` of 100. The `summary` covers the entire filtered period.
+
+- The personal start is the first agent join, falling back to call creation. A transferred call can appear when the agent leaves, even while the customer continues with another agent.
+- `waitSeconds` measures inbound queue arrival to recorded queue exit. Outbound calls and MaxoTel legs without upstream queue timing show a dash.
+- `talkSeconds` combines overlapping completed connection intervals for that agent only. Legacy outbound calls without native participation use answer to release or end. Unknown measurements are excluded from averages.
+- `estimatedAcwSeconds` measures the gap from the agent's last exit to their next call of either direction, including breaks and idle time. Sequence is determined before direction, outcome and page filters. Missing next calls, overlapping calls and gaps crossing midnight have no estimate. This is not a measured wrap-up state.

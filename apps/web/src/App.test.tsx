@@ -12,6 +12,7 @@ import type {
 } from "./types";
 
 const apiMocks = vi.hoisted(() => ({
+  apiFetch: vi.fn(),
   checkCampaignRecordingsExport: vi.fn(),
   dropVoicemail: vi.fn(),
   endCall: vi.fn(),
@@ -66,6 +67,7 @@ vi.mock("./api", async () => {
   const actual = await vi.importActual<typeof import("./api")>("./api");
   return {
     ...actual,
+    apiFetch: apiMocks.apiFetch,
     checkCampaignRecordingsExport: apiMocks.checkCampaignRecordingsExport,
     dropVoicemail: apiMocks.dropVoicemail,
     endCall: apiMocks.endCall,
@@ -248,6 +250,71 @@ describe("App Agent Desk empty states", () => {
     }));
     apiMocks.useSoftphoneRegistration.mockReturnValue(softphoneRuntime);
     apiMocks.useSupervisorSoftphone.mockReturnValue(supervisorSoftphoneRuntime);
+  });
+
+  it("shows personal history from Recent calls, keeps the phone and returns to a new offer", async () => {
+    const desk = coordinatedDesk();
+    desk.coordination!.offer = null;
+    const call = {
+      id: "one",
+      createdAt: "2026-11-18T07:42:00Z",
+      direction: "inbound" as const,
+      phoneNumber: "+14155550100",
+      leadName: "First caller",
+      outcome: "answered" as const,
+      state: "completed" as const,
+      talkSeconds: 92
+    };
+    desk.recentCalls = [call];
+    const offered = coordinatedDesk();
+    offered.coordination!.revision = "2";
+    apiMocks.fetchMe.mockResolvedValue({ user: desk.user });
+    apiMocks.fetchAgentDesk.mockResolvedValueOnce(desk).mockResolvedValue(offered);
+    apiMocks.useSoftphoneRegistration.mockReturnValue(readyPhone(desk));
+    apiMocks.apiFetch.mockResolvedValue({
+      from: "2026-11-18",
+      to: "2026-11-18",
+      timeZone: "UTC",
+      items: [{ ...call, waitSeconds: 17, estimatedAcwSeconds: 37 }],
+      page: 1,
+      pageSize: 25,
+      summary: {
+        total: 26,
+        inbound: 20,
+        outbound: 6,
+        averageWaitSeconds: 16,
+        averageTalkSeconds: 72,
+        totalTalkSeconds: 400,
+        totalEstimatedAcwSeconds: 60
+      }
+    });
+    let refresh: (event: { source: string; occurredAt: string }) => void;
+    apiMocks.subscribeAgentEvents.mockImplementation(({ onRefresh }) => {
+      refresh = onRefresh;
+      return () => undefined;
+    });
+    render(<App />);
+    expect(await screen.findByText(/Inbound .*Talk 01:32/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "View all calls" }));
+    const table = await screen.findByRole("table", { name: "Personal call history" });
+    expect(window.location.pathname).toBe("/call-history");
+    for (const text of ["00:17", "01:32", "00:37", "Inbound", "First caller"])
+      expect(within(table).getByText(text)).toBeVisible();
+    expect(apiMocks.apiFetch).toHaveBeenCalledWith("/agent/calls?page=1", expect.anything());
+    expect(apiMocks.fetchAdminOverview).not.toHaveBeenCalled();
+    expect(apiMocks.fetchCallHistory).not.toHaveBeenCalled();
+    expect(apiMocks.useSoftphoneRegistration.mock.calls.at(-1)?.[0]).toEqual(desk.user);
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("Page 2 of 2")).toBeVisible();
+    fireEvent.change(screen.getByLabelText("Direction"), { target: { value: "outbound" } });
+    expect(apiMocks.apiFetch).toHaveBeenLastCalledWith(
+      "/agent/calls?page=1&direction=outbound",
+      expect.anything()
+    );
+    act(() => refresh({ source: "call_offers", occurredAt: "" }));
+    expect(await screen.findByRole("heading", { name: "Incoming call" }, { timeout: 2500 })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Call history" })).toBeDisabled();
+    expect(window.location.pathname).not.toBe("/call-history");
   });
 
   it("E03.1 offer SSE hints and reconnect refetch the desk; lower revisions cannot revive an old offer", async () => {
@@ -853,7 +920,7 @@ describe("App Agent Desk empty states", () => {
 
     render(<App />);
 
-    expect(await screen.findByText("Agent desk")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Agent desk" })).toBeInTheDocument();
     expect(apiMocks.fetchMe).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(apiMocks.subscribeAgentEvents).toHaveBeenCalledTimes(1));
     expect(window.localStorage.getItem("outbound_dialer_token")).toBeNull();

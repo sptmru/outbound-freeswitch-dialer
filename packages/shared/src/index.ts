@@ -177,14 +177,7 @@ export interface AgentDeskResponse {
     requestedAt: string;
     updatedAt: string;
   }>;
-  recentCalls: Array<{
-    id: string;
-    phoneNumber: string;
-    leadName: string;
-    outcome: CallOutcome | null;
-    state: CallState;
-    createdAt: string;
-  }>;
+  recentCalls: AgentRecentCall[];
   leads: LeadSummary[];
   recordings: Array<{
     id: string;
@@ -1131,3 +1124,37 @@ export interface ServiceInviteResponse extends ServiceInviteRequest {
   authorized: true;
 }
 export * from "./maxotel.js";
+
+export interface AgentRecentCall {
+  id: string;
+  phoneNumber: string;
+  leadName: string;
+  outcome: CallOutcome | null;
+  state: CallState;
+  createdAt: string;
+  direction: "inbound" | "outbound";
+  talkSeconds: number | null;
+}
+
+export interface AgentHistoryItem extends AgentRecentCall {
+  waitSeconds: number | null;
+  estimatedAcwSeconds: number | null;
+}
+
+export interface AgentHistoryResponse {
+  items: AgentHistoryItem[];
+  from: string;
+  to: string;
+  timeZone: string;
+  page: number;
+  pageSize: number;
+  summary: {
+    total: number;
+    inbound: number;
+    outbound: number;
+    averageWaitSeconds: number | null;
+    totalTalkSeconds: number;
+    averageTalkSeconds: number | null;
+    totalEstimatedAcwSeconds: number | null;
+  };
+}

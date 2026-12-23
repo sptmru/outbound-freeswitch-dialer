@@ -117,7 +117,13 @@ export function TopBar({
     live: { title: "Live calls", subtitle: "Listen, coach or join an active conversation" },
     campaigns: { title: "Campaigns", subtitle: "Lead queues, imports and campaign controls" },
     recordings: { title: "Voicemail recordings", subtitle: "Approved audio used by agent handoffs" },
-    history: { title: "Call history", subtitle: "Outcomes and recorded conversations" },
+    history: {
+      title: "Call history",
+      subtitle:
+        user.role === "agent"
+          ? "Your calls and time spent on each call"
+          : "Outcomes and recorded conversations"
+    },
     suppression: { title: "Suppression", subtitle: "Numbers excluded from outbound calling" },
     settings: { title: "Settings", subtitle: "Users, calling controls and operations" }
   };

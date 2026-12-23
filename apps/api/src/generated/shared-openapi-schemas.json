@@ -1146,22 +1146,7 @@
           "additionalProperties": false
         }
       },
-      "recentCalls": {
-        "type": "array",
-        "items": {
-          "type": "object",
-          "properties": {
-            "id": { "type": "string" },
-            "phoneNumber": { "type": "string" },
-            "leadName": { "type": "string" },
-            "outcome": { "anyOf": [{ "$ref": "CallOutcome#" }, { "type": "null" }] },
-            "state": { "$ref": "CallState#" },
-            "createdAt": { "type": "string" }
-          },
-          "required": ["id", "phoneNumber", "leadName", "outcome", "state", "createdAt"],
-          "additionalProperties": false
-        }
-      },
+      "recentCalls": { "type": "array", "items": { "$ref": "AgentRecentCall#" } },
       "leads": { "type": "array", "items": { "$ref": "LeadSummary#" } },
       "recordings": {
         "type": "array",
@@ -1260,6 +1245,31 @@
       "leads",
       "recordings",
       "activeCall"
+    ],
+    "additionalProperties": false
+  },
+  "AgentRecentCall": {
+    "$id": "AgentRecentCall",
+    "type": "object",
+    "properties": {
+      "id": { "type": "string" },
+      "phoneNumber": { "type": "string" },
+      "leadName": { "type": "string" },
+      "outcome": { "anyOf": [{ "$ref": "CallOutcome#" }, { "type": "null" }] },
+      "state": { "$ref": "CallState#" },
+      "createdAt": { "type": "string" },
+      "direction": { "type": "string", "enum": ["inbound", "outbound"] },
+      "talkSeconds": { "type": ["number", "null"] }
+    },
+    "required": [
+      "id",
+      "phoneNumber",
+      "leadName",
+      "outcome",
+      "state",
+      "createdAt",
+      "direction",
+      "talkSeconds"
     ],
     "additionalProperties": false
   },
@@ -3663,6 +3673,71 @@
       "legUuid",
       "operationId"
     ],
+    "additionalProperties": false
+  },
+  "AgentHistoryItem": {
+    "$id": "AgentHistoryItem",
+    "type": "object",
+    "properties": {
+      "id": { "type": "string" },
+      "phoneNumber": { "type": "string" },
+      "leadName": { "type": "string" },
+      "outcome": { "anyOf": [{ "$ref": "CallOutcome#" }, { "type": "null" }] },
+      "state": { "$ref": "CallState#" },
+      "createdAt": { "type": "string" },
+      "direction": { "type": "string", "enum": ["inbound", "outbound"] },
+      "talkSeconds": { "type": ["number", "null"] },
+      "waitSeconds": { "type": ["number", "null"] },
+      "estimatedAcwSeconds": { "type": ["number", "null"] }
+    },
+    "required": [
+      "createdAt",
+      "direction",
+      "estimatedAcwSeconds",
+      "id",
+      "leadName",
+      "outcome",
+      "phoneNumber",
+      "state",
+      "talkSeconds",
+      "waitSeconds"
+    ],
+    "additionalProperties": false
+  },
+  "AgentHistoryResponse": {
+    "$id": "AgentHistoryResponse",
+    "type": "object",
+    "properties": {
+      "items": { "type": "array", "items": { "$ref": "AgentHistoryItem#" } },
+      "from": { "type": "string" },
+      "to": { "type": "string" },
+      "timeZone": { "type": "string" },
+      "page": { "type": "number" },
+      "pageSize": { "type": "number" },
+      "summary": {
+        "type": "object",
+        "properties": {
+          "total": { "type": "number" },
+          "inbound": { "type": "number" },
+          "outbound": { "type": "number" },
+          "averageWaitSeconds": { "type": ["number", "null"] },
+          "totalTalkSeconds": { "type": "number" },
+          "averageTalkSeconds": { "type": ["number", "null"] },
+          "totalEstimatedAcwSeconds": { "type": ["number", "null"] }
+        },
+        "required": [
+          "total",
+          "inbound",
+          "outbound",
+          "averageWaitSeconds",
+          "totalTalkSeconds",
+          "averageTalkSeconds",
+          "totalEstimatedAcwSeconds"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": ["items", "from", "to", "timeZone", "page", "pageSize", "summary"],
     "additionalProperties": false
   }
 }

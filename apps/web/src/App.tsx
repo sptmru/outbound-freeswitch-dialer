@@ -26,6 +26,7 @@ import type { AgentLiveRefreshEvent } from "./api";
 import { AgentDesk } from "./features/agent-desk/agent-desk";
 import { AnalyticsView } from "./features/analytics/analytics-view";
 import { Campaigns } from "./features/campaigns/campaigns-view";
+import { AgentHistory } from "./features/history/agent-history";
 import { HistoryView } from "./features/history/history-view";
 import { LiveCallsView } from "./features/live-calls/live-calls-view";
 import { InboundAdmin } from "./features/inbound/inbound-admin";
@@ -178,7 +179,15 @@ export function App() {
   const activeUserIdRef = useRef<string | null>(user?.id ?? null);
   activeUserIdRef.current = user?.id ?? null;
   const isAgentOnly = user?.role === "agent";
-  const activeView: View = isAgentOnly ? "desk" : view;
+  const needsDesk = Boolean(desk?.activeCall || desk?.coordination?.offer?.state === "pending");
+  const activeView: View = isAgentOnly && (view !== "history" || needsDesk) ? "desk" : view;
+
+  useEffect(() => {
+    if (isAgentOnly && view !== activeView) {
+      setView("desk");
+      writeNavigationState("desk", selectedCampaignId, true);
+    }
+  }, [activeView, isAgentOnly, view, selectedCampaignId]);
 
   useEffect(() => {
     window.localStorage.removeItem("outbound_dialer_token");
@@ -235,7 +244,8 @@ export function App() {
       setUser(nextUser);
       setDesk((current) => (olderDesk(nextDesk, current) ? current : nextDesk));
       const nextCampaignId = nextDesk.campaign?.id ?? (nextDesk.coordination ? "" : null);
-      const nextView: View = nextUser.role === "agent" || nextDesk.activeCall ? "desk" : view;
+      const nextView: View =
+        (nextUser.role === "agent" && view !== "history") || nextDesk.activeCall ? "desk" : view;
       setSelectedCampaignId(nextCampaignId);
       setView(nextView);
       writeNavigationState(nextView, nextCampaignId, true);
@@ -320,7 +330,7 @@ export function App() {
     writeNavigationState(nextView, selectedCampaignId);
   }
 
-  const phoneUser = user && activeView === "desk" ? user : null;
+  const phoneUser = user && (isAgentOnly || activeView === "desk") ? user : null;
   const offer = desk?.coordination?.offer;
   const pendingInbound = offer?.kind === "inbound" && offer.state === "pending" ? offer : null;
   const phoneOptions = desk?.coordination
@@ -442,6 +452,18 @@ export function App() {
         ) {
           setDesk((current) => (olderDesk(nextDesk, current) ? current : nextDesk));
           setSelectedCampaignId(nextDesk.campaign?.id ?? (nextDesk.coordination ? "" : null));
+        }
+
+        if (
+          user.role === "agent" &&
+          activeView === "history" &&
+          !stopped &&
+          requestId === liveRefreshRequestRef.current &&
+          [...sources].some(
+            (source) => source === "database" || source === "calls" || source === "call_participants"
+          )
+        ) {
+          setViewRefreshVersion((current) => current + 1);
         }
 
         if (
@@ -577,23 +599,46 @@ export function App() {
         <TopBar
           desk={desk}
           view={activeView}
-          showSoftphoneStatus={activeView === "desk"}
+          showSoftphoneStatus={isAgentOnly || activeView === "desk"}
           softphone={softphoneRuntime}
           user={user}
           onLogout={handleLogout}
         />
         <div className="workspace-content">
-          {activeView === "desk" && (
-            <AgentDesk
-              desk={desk}
-              manualDialNumber={manualDialNumber}
-              onCampaignChange={handleCampaignChange}
-              onDeskChanged={commitDeskMutation}
-              onManualDialNumberChange={setManualDialNumber}
-              softphone={softphoneRuntime}
-            />
+          {isAgentOnly && (
+            <nav aria-label="Agent navigation" className="agent-navigation">
+              {navItems
+                .filter((item) => item.id === "desk" || item.id === "history")
+                .map(({ id, label, icon: Icon }) => (
+                  <button
+                    type="button"
+                    key={id}
+                    aria-current={activeView === id ? "page" : undefined}
+                    disabled={needsDesk && id !== "desk"}
+                    onClick={() => navigateToView(id)}
+                  >
+                    <Icon size={16} />
+                    {label}
+                  </button>
+                ))}
+            </nav>
           )}
-          {activeView !== "desk" && (
+          {isAgentOnly && activeView === "history" && <AgentHistory refreshVersion={viewRefreshVersion} />}
+          {/* Keep desk timers and pending call actions alive while an agent reads history. */}
+          {(activeView === "desk" || isAgentOnly) && (
+            <div hidden={activeView !== "desk"}>
+              <AgentDesk
+                desk={desk}
+                onViewHistory={needsDesk ? undefined : () => navigateToView("history")}
+                manualDialNumber={manualDialNumber}
+                onCampaignChange={handleCampaignChange}
+                onDeskChanged={commitDeskMutation}
+                onManualDialNumberChange={setManualDialNumber}
+                softphone={softphoneRuntime}
+              />
+            </div>
+          )}
+          {!isAgentOnly && activeView !== "desk" && (
             <AdminView
               admin={admin}
               csvImports={csvImports}

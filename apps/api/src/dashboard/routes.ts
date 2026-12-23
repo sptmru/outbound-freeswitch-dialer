@@ -1,3 +1,4 @@
+import { getAgentHistory } from "./agent-history.js";
 import { getCallJourney } from "./call-history-context.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { createReadStream, createWriteStream } from "node:fs";
@@ -15,6 +16,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type pg from "pg";
 import {
+  callOutcomes,
   coordinationErrorCodes,
   manualCallOutcomes,
   type AdminAnalyticsResponse,
@@ -386,6 +388,16 @@ const callHistoryQuerySchema = z.object({
   avmdReview: z.enum(["needs_review", "reviewed", "uncertain"]).optional()
 });
 
+const agentHistoryQuerySchema = callHistoryQuerySchema
+  .pick({ direction: true, page: true, pageSize: true })
+  .extend({
+    from: z.iso.date().optional(),
+    to: z.iso.date().optional(),
+    outcome: z.enum(callOutcomes).optional()
+  })
+  .strict()
+  .refine(({ from, to }) => (!from && !to) || (from && to && from <= to), "Provide an ordered date range");
+
 const upsertCallAvmdReviewSchema = z.object({
   actualParty: z.enum(["human", "machine", "uncertain"]),
   notes: z.string().max(1000).optional()
@@ -651,6 +663,12 @@ export function registerDashboardRoutes(
     );
     return updated;
   });
+  app.get("/agent/calls", async (request, reply) => {
+    const user = await requireUser(request, config, pool);
+    if (!user) return reply.code(401).send({ message: "Unauthorized" });
+    return getAgentHistory(pool, user.id, agentHistoryQuerySchema.parse(request.query));
+  });
+
   app.get("/agent/desk", async (request, reply): Promise<AgentDeskResponse | void> => {
     const user = await requireUser(request, config, pool);
     if (!user) {

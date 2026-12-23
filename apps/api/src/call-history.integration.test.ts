@@ -1,3 +1,4 @@
+import { getAgentHistory } from "./dashboard/agent-history.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
@@ -153,6 +154,10 @@ test("Agent Desk reads caller identity and personal inbound totals from call his
       null
     );
     assert.equal(desk.campaign, null);
+    const recent = desk.recentCalls.find((row) => row.id === connected);
+    assert.equal(recent?.direction, "inbound");
+    assert.equal(recent?.talkSeconds, 40);
+    assert.equal(recent?.phoneNumber, "+14155550100");
     assert.equal(desk.activeCall?.id, live);
     assert.equal(desk.activeCall?.direction, "inbound");
     assert.equal(desk.activeCall?.phoneNumber, "+14155550100");
@@ -409,10 +414,86 @@ test(
       const denied = {
         authorization: `Bearer ${signAuthToken(config, { sub: f.bUser.id, email: f.bUser.email, role: f.bUser.role, ver: f.bUser.auth_version })}`
       };
+      const personal = await app.inject({
+        url: "/agent/calls?from=2026-11-18&to=2026-11-18",
+        headers: denied
+      });
+      assert.equal(personal.statusCode, 200, personal.body);
+      assert.equal(personal.json().summary.total, 1);
+      assert.equal(personal.json().items[0].id, inbound);
+      assert.equal(personal.json().items[0].talkSeconds, 30);
+      assert.equal(personal.json().items[0].waitSeconds, 10);
+      assert.equal(personal.json().items[0].recording, undefined);
+      assert.equal((await app.inject({ url: "/agent/calls" })).statusCode, 401);
+      assert.equal(
+        (await app.inject({ url: "/agent/calls?agentId=" + user.id, headers: denied })).statusCode,
+        400
+      );
+      assert.equal(
+        (await app.inject({ url: "/agent/calls?from=2026-11-19&to=2026-11-18", headers: denied })).statusCode,
+        400
+      );
       for (const url of ["/admin/calls", `/admin/calls/${inbound}`, "/admin/calls/export.csv"])
         assert.equal((await app.inject({ url, headers: denied })).statusCode, 403);
     } finally {
       await app.close();
+      await f.cleanup();
+    }
+  }
+);
+
+test(
+  "Personal history sequences before filtering and pagination, excludes overnight gaps",
+  options,
+  async () => {
+    const f = await fixture(true);
+    try {
+      const first = await f.call();
+      await f.participant(first, f.agentId, 10, 30);
+      await f.participant(first, f.agentId, 20, 40);
+      await f.participant(first, f.b, 40, 90);
+      for (let i = 1; i <= 6; i++) {
+        const id = await f.call(false);
+        await f.pool.query(
+          `update calls set agent_id=$2,created_at=date_trunc('day',now())+$3*interval '1 second',
+ started_at=date_trunc('day',now())+$3*interval '1 second',
+ answered_at=date_trunc('day',now())+($3+1)*interval '1 second',
+ ended_at=date_trunc('day',now())+($3+21)*interval '1 second' where id=$1`,
+          [id, f.agentId, i === 6 ? 90000 : i * 100]
+        );
+      }
+      const page = await getAgentHistory(f.pool, f.userId, { page: 1, pageSize: 5 });
+      assert.equal(page.items.length, 5);
+      assert.equal(page.items[0]?.estimatedAcwSeconds, null);
+      assert.equal(page.items[0]?.waitSeconds, null);
+      assert.deepEqual(page.summary, {
+        total: 6,
+        inbound: 1,
+        outbound: 5,
+        averageWaitSeconds: 10,
+        totalTalkSeconds: 130,
+        averageTalkSeconds: 22,
+        totalEstimatedAcwSeconds: 376
+      });
+      const filtered = await getAgentHistory(f.pool, f.userId, {
+        direction: "inbound",
+        outcome: "answered",
+        page: 1,
+        pageSize: 1
+      });
+      assert.equal(filtered.items[0]?.estimatedAcwSeconds, 60);
+      assert.equal(filtered.items[0]?.talkSeconds, 30);
+      const last = await getAgentHistory(f.pool, f.userId, { page: 2, pageSize: 5 });
+      assert.deepEqual(last.items, filtered.items);
+      const both = await getAgentHistory(f.pool, f.userId, {
+        from: page.from,
+        to: new Date(Date.parse(page.to) + 86400000).toISOString().slice(0, 10),
+        page: 1,
+        pageSize: 10
+      });
+      assert.equal(both.summary.total, 7);
+      assert.equal(both.items[1]?.estimatedAcwSeconds, null);
+    } finally {
       await f.cleanup();
     }
   }

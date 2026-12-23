@@ -1,3 +1,4 @@
+import { getAgentRecentCalls } from "./agent-history.js";
 import { historyContextSql, getCallJourney, type HistoryContextRow } from "./call-history-context.js";
 import type pg from "pg";
 import type {
@@ -446,43 +447,6 @@ async function getAgentMetrics(pool: pg.Pool, userId: string): Promise<AgentDesk
       timeZone: row?.time_zone ?? "UTC"
     }
   };
-}
-
-async function getAgentRecentCalls(pool: pg.Pool, userId: string): Promise<AgentDeskResponse["recentCalls"]> {
-  const result = await pool.query<{
-    id: string;
-    destination_number: string;
-    lead_name: string | null;
-    outcome: CallOutcome | null;
-    state: CallState;
-    created_at: Date;
-  }>(
-    `
-      select
-        calls.id,
-        case when calls.source='maxotel' then calls.calling_number else calls.destination_number end as destination_number,
-        coalesce(contacts.display_name,case when calls.source='maxotel' then 'Incoming call' end) as lead_name,
-        calls.outcome,
-        calls.state,
-        calls.created_at
-      from calls
-      join agents on agents.id = calls.agent_id
-      left join contacts on contacts.id = calls.contact_id
-      where agents.user_id = $1
-        and calls.state in ('completed', 'failed', 'canceled', 'agent_released')
-      order by calls.created_at desc
-      limit 5
-    `,
-    [userId]
-  );
-  return result.rows.map((row) => ({
-    id: row.id,
-    phoneNumber: row.destination_number,
-    leadName: row.lead_name ?? "Manual dial",
-    outcome: row.outcome,
-    state: row.state,
-    createdAt: row.created_at.toISOString()
-  }));
 }
 
 async function getAgentVoicemailJobs(

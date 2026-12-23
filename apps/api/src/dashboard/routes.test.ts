@@ -1962,6 +1962,7 @@ describe("dashboard route helpers", () => {
       if (sql.includes("from campaigns")) {
         return rows([]);
       }
+      if (sql.includes("with mine as") && sql.includes("limit 5")) return rows([]);
       if (sql.includes("from calls") && sql.includes("join agents")) {
         return rows([]);
       }
@@ -1979,6 +1980,7 @@ describe("dashboard route helpers", () => {
 
     assert.equal(result.campaign, null);
     assert.deepEqual(result.availableCampaigns, []);
+    assert.deepEqual(result.recentCalls, []);
     assert.deepEqual(result.leads, []);
     assert.deepEqual(result.recordings, []);
     assert.deepEqual(result.availability, { status: "available", wrapUpUntil: null });

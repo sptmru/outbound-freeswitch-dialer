@@ -4093,3 +4093,88 @@ input[type="checkbox"] {
   display: flex;
   align-items: center;
 }
+
+.agent-navigation {
+  display: flex;
+  gap: 18px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--relay-border);
+}
+.agent-navigation button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 4px;
+  background: none;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  color: var(--relay-muted);
+  font-weight: 600;
+}
+.agent-navigation button[aria-current] {
+  color: var(--relay-ink);
+  border-color: var(--relay-orange);
+}
+.agent-navigation button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.agent-history .history-filters {
+  grid-template-columns: repeat(auto-fit, minmax(min(158px, 100%), 1fr));
+}
+.agent-history .history-filters :is(input, select) {
+  min-width: 0;
+  width: 100%;
+}
+.agent-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 16px;
+  background: #f4f7fc;
+  padding: 16px;
+  border-radius: 10px;
+}
+.agent-totals dt,
+.agent-history small {
+  color: var(--relay-muted);
+  font-size: 13px;
+}
+.agent-totals dd {
+  font-size: 21px;
+  font-weight: 650;
+  margin: 5px 0 0;
+}
+.agent-history-scroll {
+  overflow-x: auto;
+  margin-bottom: 16px;
+}
+.agent-history table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.agent-history :is(th, td) {
+  text-align: left;
+  padding: 13px 10px;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--relay-border);
+}
+.agent-history th {
+  font-size: 13px;
+  color: var(--relay-muted);
+}
+.agent-history th[title] {
+  text-decoration: underline dotted;
+  cursor: help;
+}
+.agent-history td small {
+  display: block;
+  margin-top: 3px;
+}
+.agent-history td svg {
+  vertical-align: middle;
+}
+.agent-history .pagination-controls {
+  flex-wrap: wrap;
+}

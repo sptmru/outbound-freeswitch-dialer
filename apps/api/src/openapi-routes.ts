@@ -445,6 +445,26 @@ add(
 
 add(
   "GET",
+  "/agent/calls",
+  "Get my call history",
+  "Only the signed-in user's calls. Supply both inclusive reporting dates or omit both for today. Estimated ACW includes idle time before the next same-day agent call, independent of filters and pagination.",
+  {
+    querystring: object(
+      {
+        ...pagination(),
+        from: { type: "string", format: "date" },
+        to: { type: "string", format: "date" },
+        direction: { type: "string", enum: ["inbound", "outbound"] },
+        outcome: ref("CallOutcome")
+      },
+      []
+    ),
+    success: ref("AgentHistoryResponse"),
+    errors: [400, 401, 500]
+  }
+);
+add(
+  "GET",
   "/agent/desk",
   "Get Agent Desk",
   "Returns the authenticated agent workflow state, leads, active call, and recent activity.",

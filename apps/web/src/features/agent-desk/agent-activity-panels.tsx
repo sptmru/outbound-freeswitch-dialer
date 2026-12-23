@@ -1,3 +1,4 @@
+import { formatDuration } from "../../lib/formatters";
 import { AlertTriangle, History, Voicemail } from "lucide-react";
 
 import { PanelHeader, StatusBadge } from "../../components/ui-primitives";
@@ -29,17 +30,38 @@ export function VoicemailJobs({ jobs }: { jobs: AgentDeskResponse["voicemailJobs
   );
 }
 
-export function RecentAgentCalls({ calls }: { calls: AgentDeskResponse["recentCalls"] }) {
+export function RecentAgentCalls({
+  calls,
+  timeZone,
+  onViewHistory
+}: {
+  timeZone?: string;
+  onViewHistory?: () => void;
+  calls: AgentDeskResponse["recentCalls"];
+}) {
   if (!calls.length) {
     return null;
   }
   return (
     <article className="panel recent-agent-calls">
-      <PanelHeader icon={History} title="Recent calls" meta={`${calls.length} calls`} />
+      <PanelHeader
+        icon={History}
+        title="Recent calls"
+        meta={`${calls.length} calls${timeZone ? " · " + timeZone : ""}`}
+      />
       <div className="table-list">
         {calls.map((call) => (
           <div className="table-row recent-call-row" key={call.id}>
             <span>
+              <small>
+                {call.direction && (call.direction === "inbound" ? "Inbound · " : "Outbound · ")}
+                {new Date(call.createdAt).toLocaleTimeString([], {
+                  timeZone,
+                  hour: "2-digit",
+                  minute: "2-digit"
+                })}{" "}
+                · Talk {call.talkSeconds == null ? "—" : formatDuration(call.talkSeconds)}
+              </small>
               <strong>{call.leadName}</strong>
               <small>{call.phoneNumber}</small>
             </span>
@@ -49,6 +71,11 @@ export function RecentAgentCalls({ calls }: { calls: AgentDeskResponse["recentCa
           </div>
         ))}
       </div>
+      {onViewHistory && (
+        <button className="secondary-action compact-action" type="button" onClick={onViewHistory}>
+          View all calls
+        </button>
+      )}
     </article>
   );
 }

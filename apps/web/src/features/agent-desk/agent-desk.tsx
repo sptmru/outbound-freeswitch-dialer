@@ -26,6 +26,7 @@ import { LeadContextPanel, LeadQueue } from "./lead-queue";
 export function AgentDesk({
   desk,
   manualDialNumber,
+  onViewHistory,
   onCampaignChange,
   onDeskChanged,
   onManualDialNumberChange,
@@ -33,6 +34,7 @@ export function AgentDesk({
 }: {
   desk: AgentDeskResponse;
   manualDialNumber: string;
+  onViewHistory?: () => void;
   onCampaignChange: (campaignId: string) => Promise<void>;
   onDeskChanged: (desk: AgentDeskResponse) => void;
   onManualDialNumberChange: (phoneNumber: string) => void;
@@ -584,7 +586,13 @@ export function AgentDesk({
         )}
         {!campaign && statusPanel}
         <VoicemailJobs jobs={desk.voicemailJobs} />
-        {!campaign && <RecentAgentCalls calls={desk.recentCalls} />}
+        {!campaign && (
+          <RecentAgentCalls
+            timeZone={desk.metrics.inboundToday?.timeZone}
+            calls={desk.recentCalls}
+            onViewHistory={onViewHistory}
+          />
+        )}
       </section>
     );
   }
@@ -596,7 +604,11 @@ export function AgentDesk({
         <NoCampaignPanel canSelect={Boolean(desk.coordination) && desk.availableCampaigns.length > 0} />
         {statusPanel}
         <VoicemailJobs jobs={desk.voicemailJobs} />
-        <RecentAgentCalls calls={desk.recentCalls} />
+        <RecentAgentCalls
+          timeZone={desk.metrics.inboundToday?.timeZone}
+          calls={desk.recentCalls}
+          onViewHistory={onViewHistory}
+        />
       </section>
     );
   }
@@ -614,7 +626,11 @@ export function AgentDesk({
       />
       {statusPanel}
       <VoicemailJobs jobs={desk.voicemailJobs} />
-      <RecentAgentCalls calls={desk.recentCalls} />
+      <RecentAgentCalls
+        timeZone={desk.metrics.inboundToday?.timeZone}
+        calls={desk.recentCalls}
+        onViewHistory={onViewHistory}
+      />
     </section>
   );
 }

@@ -136,6 +136,9 @@ accepted calls and share the existing agent eligibility and offer lifecycle.
 
 ## History And Reporting
 
+- Agents can open **Call history** at `/call-history` or use **View all calls** below the five recent calls on Agent Desk. Recent calls show direction, start time, and personal talk time. The phone stays registered while viewing personal history. A pending offer or active call returns the agent to Agent Desk.
+- [Personal history](inbound-history-reporting.md#personal-call-history) defaults to today and supports date, direction, and outcome filters, pagination, and totals across all matching pages. Estimated ACW includes idle time and breaks. It does not change agent availability or delay automatic dialing.
+
 - Authenticated application sections have stable shareable URLs. The selected Agent Desk campaign is preserved in the URL across navigation and page reloads, and browser storage restores it when the application root is opened in another tab. An active interactive call overrides non-desk URLs until the call ends.
 - Admin analytics are available on a dedicated shareable `/analytics` view backed by `GET /admin/analytics`. The view supports a bounded date range, browser IANA timezone, and optional campaign filter, and presents summary, daily trend, call funnel, campaign performance, agent performance, data-quality snapshot, voicemail lifecycle, AVMD reviewer evidence, per-leg media-quality coverage, and telephony reconciliation/finalization metrics.
 - Admins can classify answered calls as human, machine, or uncertain from Call History. AVMD precision/recall and false-positive reporting use only persisted reviewer labels, expose their review coverage and confusion counts, and never present an unreviewed population as measured ground truth.

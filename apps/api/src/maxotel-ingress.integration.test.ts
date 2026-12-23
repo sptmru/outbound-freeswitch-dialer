@@ -16,6 +16,7 @@ import { readDeskCoordination } from "./dashboard/desk-coordination.js";
 import { dispatchInboundOffers, ignoreInboundOffer } from "./inbound-dispatcher.js";
 import { acceptInboundOffer } from "./inbound-acceptance.js";
 import { persistInboundQueueEvent } from "./inbound-queue.js";
+import { getAgentHistory } from "./dashboard/agent-history.js";
 import { getCallHistoryPage } from "./dashboard/responders.js";
 import { admitAutomaticOutbound, admitManualOutbound } from "./manual-outbound.js";
 
@@ -158,6 +159,16 @@ test(
       assert.equal(row?.context?.did, null);
       assert.equal(row?.context?.queueId, null);
       assert.equal(row?.context?.queueName, null);
+      const personal = await getAgentHistory(f.pool, f.userId, {
+        page: 1,
+        pageSize: 10,
+        outcome: "canceled"
+      });
+      const missed = personal.items.find((item) => item.id === call.uuid);
+      assert.equal(missed?.phoneNumber, call.caller);
+      assert.equal(missed?.direction, "inbound");
+      assert.equal(missed?.waitSeconds, null);
+      assert.equal(missed?.talkSeconds, null);
 
       const ignored = await f.incoming();
       assert.equal(
