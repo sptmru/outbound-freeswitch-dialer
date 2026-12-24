@@ -1,3 +1,4 @@
+import { preparationAllowedSql } from "./inbound-preparation-policy.js";
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import type { DeskMutationRequest } from "@outbound-dialer/shared";
@@ -10,20 +11,23 @@ import { withOfferRecipient } from "./inbound-dispatcher.js";
 import { sendFreeSwitchApiCommand } from "./esl.js";
 import { serviceInviteCommand } from "./service-invite-command.js";
 
+type SendCommand = (config: AppConfig, command: string, timeout: number) => Promise<{ body: string }>;
+
 export async function prepareInboundMedia(
   pool: pg.Pool,
   config: AppConfig,
   actor: DeskActor,
   offerId: string,
   input: DeskMutationRequest,
-  report: (error: unknown) => void
+  report: (error: unknown) => void,
+  send: SendCommand = sendFreeSwitchApiCommand
 ) {
   if (!config.CALL_COORDINATION_ENABLED) return false;
   const offer = (
     await pool.query(
-      `select o.call_id,c.campaign_id,c.inbound_queue_id from call_offers o join calls c on c.id=o.call_id
-      join inbound_queues q on q.id=c.inbound_queue_id
-      where o.id=$1 and o.agent_id=$2 and o.kind='inbound' and q.prepare_media_enabled`,
+      `select o.call_id,c.source,c.campaign_id,c.inbound_queue_id from call_offers o join calls c on c.id=o.call_id
+      left join inbound_queues q on q.id=c.inbound_queue_id
+      where o.id=$1 and o.agent_id=$2 and o.kind='inbound' and ${preparationAllowedSql}`,
       [offerId, actor.agentId]
     )
   ).rows[0];
@@ -51,11 +55,13 @@ export async function prepareInboundMedia(
     )
       return null;
     if (
-      !(
-        await a.client.query("select 1 from inbound_queues where id=$1 and prepare_media_enabled for share", [
-          offer.inbound_queue_id
-        ])
-      ).rowCount ||
+      (offer.source !== "maxotel" &&
+        !(
+          await a.client.query(
+            "select 1 from inbound_queues where id=$1 and prepare_media_enabled for share",
+            [offer.inbound_queue_id]
+          )
+        ).rowCount) ||
       !(await a.capacity.hasFreeChannel())
     )
       return null;
@@ -80,7 +86,7 @@ export async function prepareInboundMedia(
   void (async () => {
     let answered: boolean;
     try {
-      const answer = await sendFreeSwitchApiCommand(config, command, 12_000);
+      const answer = await send(config, command, 12_000);
       answered = answer.body.trim() === `+OK ${legUuid}`;
     } catch (error) {
       if (!(error instanceof Error) || !error.message.startsWith("-ERR ")) throw error;
@@ -115,14 +121,14 @@ export async function authorizePreparedMedia(
             await client.query(
               `update inbound_media_preparations m set dialog_id=$6
         from call_offers o join calls c on c.id=o.call_id
-        join inbound_queues q on q.id=c.inbound_queue_id
+        left join inbound_queues q on q.id=c.inbound_queue_id
         join agent_desk_sessions d on d.id=o.desk_session_id
         join agents ag on ag.id=o.agent_id join users u on u.id=ag.user_id
         join agent_call_slots s on s.agent_id=ag.id
         where m.offer_id=o.id and o.id=$1 and o.call_id=$2 and d.id=$3 and o.binding_generation=$4
           and m.leg_uuid=$5 and (m.dialog_id is null or m.dialog_id=$6) and m.discarded_at is null
           and m.adopted_at is null and m.expires_at>clock_timestamp() and o.state='pending' and o.deadline_at>clock_timestamp()
-          and q.prepare_media_enabled and c.state='queued' and c.ended_at is null
+          and ${preparationAllowedSql} and c.ended_at is null
           and ag.id=$7 and u.id=$8 and u.auth_version=$9 and u.is_active and ag.availability_status='available'
           and s.state='free' and not s.reconciliation_required and d.ready and d.revoked_at is null
           and d.expires_at>clock_timestamp() and d.revision=o.desk_revision and d.binding_generation=$4
@@ -175,13 +181,17 @@ export async function activatePreparedMedia(
   );
 }
 
-export async function discardUnusedInboundMedia(pool: pg.Pool, config: AppConfig) {
+export async function discardUnusedInboundMedia(
+  pool: pg.Pool,
+  config: AppConfig,
+  send: SendCommand = sendFreeSwitchApiCommand
+) {
   await pool.query(`
     update inbound_media_preparations m set discarded_at=clock_timestamp()
     from call_offers o join calls c on c.id=o.call_id join agent_desk_sessions d on d.id=o.desk_session_id
-    join inbound_queues q on q.id=c.inbound_queue_id
+    left join inbound_queues q on q.id=c.inbound_queue_id
     where m.offer_id=o.id and m.adopted_at is null and m.discarded_at is null
-      and (not q.prepare_media_enabled or o.state<>'pending' or c.ended_at is not null or
+      and (not ${preparationAllowedSql} or o.state<>'pending' or c.ended_at is not null or
         m.expires_at<=clock_timestamp() or d.revoked_at is not null)
   `);
   const { rows } = await pool.query<{ leg_uuid: string; sender_finished: boolean }>(`
@@ -191,14 +201,11 @@ export async function discardUnusedInboundMedia(pool: pg.Pool, config: AppConfig
   `);
   for (const { leg_uuid, sender_finished } of rows) {
     try {
-      await sendFreeSwitchApiCommand(config, `uuid_kill ${leg_uuid} NORMAL_CLEARING`, 500);
+      await send(config, `uuid_kill ${leg_uuid} NORMAL_CLEARING`, 500);
     } catch (error) {
       if (!(error instanceof Error) || !error.message.startsWith("-ERR No such channel")) throw error;
     }
-    if (
-      sender_finished &&
-      (await sendFreeSwitchApiCommand(config, `uuid_exists ${leg_uuid}`, 500)).body.trim() === "false"
-    )
+    if (sender_finished && (await send(config, `uuid_exists ${leg_uuid}`, 500)).body.trim() === "false")
       await pool.query(
         "update inbound_media_preparations set retired_at=clock_timestamp() where leg_uuid=$1 and retired_at is null",
         [leg_uuid]

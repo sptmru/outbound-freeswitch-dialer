@@ -1,3 +1,4 @@
+import { beginSetup, setupTrace } from "./setup-timing";
 import {
   DeskSessionController,
   rememberDeskIdentity,
@@ -243,16 +244,25 @@ export function useSoftphoneRegistration(
   const deskSessionId = deskSession?.id;
   const deskBinding = deskSession?.bindingGeneration;
   const offeredPreparation = deskControl?.prepareInboundOfferId;
+  const [poolFallback, setPoolFallback] = useState<string>();
   useEffect(() => {
     const revision = deskControlRef.current?.expectedRevision;
     if (!user || !runtime.registered || !offeredPreparation || !deskSessionId || !deskBinding || !revision)
       return;
+    let current = true;
     void prepareInboundMedia(offeredPreparation, {
       deskSessionId,
       bindingGeneration: deskBinding,
       expectedRevision: revision,
       idempotencyKey: crypto.randomUUID()
-    }).catch(() => undefined);
+    })
+      .catch(() => ({ ok: false }))
+      .then(({ ok }) => {
+        if (current && !ok) setPoolFallback(offeredPreparation);
+      });
+    return () => {
+      current = false;
+    };
   }, [user?.id, runtime.registered, deskSessionId, deskBinding, offeredPreparation]);
   useEffect(() => {
     const userAgent = userAgentRef.current;
@@ -264,7 +274,8 @@ export function useSoftphoneRegistration(
       !deskSessionId ||
       !deskBinding ||
       !offer ||
-      deskControlRef.current?.prepareInboundOfferId
+      (deskControlRef.current?.prepareInboundOfferId &&
+        poolFallback !== deskControlRef.current?.prepareInboundOfferId)
     )
       return;
     const deadline = Date.parse(offer.deadlineAt);
@@ -306,7 +317,7 @@ export function useSoftphoneRegistration(
       window.clearTimeout(timer);
       close();
     };
-  }, [user?.id, runtime.registered, deskSessionId, deskBinding, inboundCallId]);
+  }, [user?.id, runtime.registered, deskSessionId, deskBinding, inboundCallId, poolFallback]);
   const [audioSetup, setAudioSetup] = useState<AudioSetupRuntime>(() => loadAudioSetup());
   const selectedOutputRef = useRef(audioSetup.selectedOutputId);
   selectedOutputRef.current = audioSetup.selectedOutputId;
@@ -351,6 +362,7 @@ export function useSoftphoneRegistration(
         microphone.getTracks().forEach((track) => track.stop());
         throw new Error("Prepared inbound media is no longer available");
       }
+      setupTrace(warm.invitation)?.mark("microphoneMs");
       warm.microphone = microphone;
       const track = firstAudioTrack(microphone);
       if (!track) throw new Error("The selected microphone did not provide an audio track");
@@ -361,6 +373,7 @@ export function useSoftphoneRegistration(
         !ownsMedia()
       )
         throw new Error("Prepared inbound media is no longer available");
+      setupTrace(warm.invitation)?.mark("activatedMs");
       warm.silentTrack.stop();
       void warm.context.close().catch(() => {});
       setRuntime((current) => ({
@@ -528,12 +541,12 @@ export function useSoftphoneRegistration(
       error: null
     }));
     let stopIceListener: (() => void) | undefined;
-    if (coordinated && invitation.request.getHeader("X-Outbound-Dialer-Invite-Kind") === "inbound") {
+    if (coordinated) {
       invitation.delegate = {
         ...invitation.delegate,
         onSessionDescriptionHandler(handler) {
           if (handler instanceof Web.SessionDescriptionHandler)
-            stopIceListener = finishInboundGatheringAfterRelay(handler, isCurrent);
+            stopIceListener = finishGatheringAfterRelay(handler, isCurrent, invitation, false);
         }
       };
     }
@@ -544,6 +557,7 @@ export function useSoftphoneRegistration(
           constraints: { audio: microphoneConstraints, video: false }
         }
       });
+      setupTrace(invitation)?.mark("sipAcceptedMs");
     } finally {
       stopIceListener?.();
     }
@@ -868,6 +882,7 @@ export function useSoftphoneRegistration(
                 void invitation.reject().catch(() => undefined);
                 return;
               }
+              if (deskController) beginSetup(invitation);
               const isWarmInvite =
                 invitation.request.getHeader("X-Outbound-Dialer-Invite-Kind") === "inbound_prepare";
               if (isWarmInvite) {
@@ -905,6 +920,7 @@ export function useSoftphoneRegistration(
                     !serviceInviteMatches(identity, accepted)
                   )
                     throw new Error("Preparation was superseded");
+                  setupTrace(invitation)?.mark("authorizedMs");
                   consumedOperations.add(identity.operationId);
                   const context = new AudioContext();
                   const silentStream = context.createMediaStreamDestination();
@@ -926,9 +942,11 @@ export function useSoftphoneRegistration(
                     },
                     onSessionDescriptionHandler(handler) {
                       if (handler instanceof Web.SessionDescriptionHandler)
-                        stopIceListener = finishInboundGatheringAfterRelay(
+                        stopIceListener = finishGatheringAfterRelay(
                           handler,
-                          () => isCurrent() && warmInboundRef.current?.invitation === invitation
+                          () => isCurrent() && warmInboundRef.current?.invitation === invitation,
+                          invitation,
+                          true
                         );
                     }
                   };
@@ -947,6 +965,7 @@ export function useSoftphoneRegistration(
                       constraints: { audio: true, video: false }
                     }
                   });
+                  setupTrace(invitation)?.mark("sipAcceptedMs");
                 } catch {
                   if (warmInboundRef.current?.invitation === invitation) releaseWarmInbound(invitation);
                   else if (invitation.state !== SessionState.Terminated) await stopInvitation(invitation);
@@ -1042,6 +1061,7 @@ export function useSoftphoneRegistration(
                       throw new Error("Service invitation is no longer current");
                     }
                     releaseWarmInbound();
+                    setupTrace(invitation)?.mark("authorizedMs");
                     consumedOperations.add(input.operationId);
                     authorizedInvitationsRef.current.add(invitation);
                   } finally {
@@ -1381,6 +1401,9 @@ export function useSoftphoneRegistration(
       return;
     }
 
+    void setupTrace(invitation)
+      ?.report(peerConnection, () => invitationRef.current === invitation)
+      .catch(() => undefined);
     const active: ActiveBrowserMediaTelemetry = {
       callId,
       legUuid: invitation.request.getHeader("X-Outbound-Dialer-Leg-ID") || undefined,
@@ -1433,15 +1456,26 @@ function getPeerConnection(invitation: Invitation): RTCPeerConnection | null {
   return handler?.peerConnection ?? null;
 }
 
-function finishInboundGatheringAfterRelay(handler: Web.SessionDescriptionHandler, isCurrent: () => boolean) {
+function finishGatheringAfterRelay(
+  handler: Web.SessionDescriptionHandler,
+  isCurrent: () => boolean,
+  invitation: Invitation,
+  silent: boolean
+) {
+  const trace = setupTrace(invitation);
+  trace?.observe(handler, silent);
   const pc = handler.peerConnection;
   let grace: number | undefined;
   const candidate = (event: RTCPeerConnectionIceEvent) => {
     // The SIP answer includes the browser's direct and relay candidates.
     // Allow a short window for additional candidates once a relay is ready.
     if (grace === undefined && event.candidate?.type === "relay" && event.candidate.protocol === "udp") {
+      trace?.mark("firstRelayMs");
       grace = window.setTimeout(() => {
-        if (isCurrent() && pc?.iceGatheringState === "gathering") handler.iceGatheringComplete();
+        if (isCurrent() && pc?.iceGatheringState === "gathering") {
+          trace?.mark("gatheringReleasedMs");
+          handler.iceGatheringComplete();
+        }
       }, 200);
     }
   };

@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   fetchProvisioning: vi.fn(),
   fetchDesk: vi.fn(),
   authorizeInvite: vi.fn(),
+  prepareMedia: vi.fn(),
   createHandler: vi.fn(),
   closeHandler: vi.fn(),
   coldHandler: vi.fn(),
@@ -31,6 +32,7 @@ vi.mock("./api", () => ({
   fetchSoftphoneProvisioning: mocks.fetchProvisioning,
   fetchAgentDesk: mocks.fetchDesk,
   authorizeServiceInvite: mocks.authorizeInvite,
+  prepareInboundMedia: mocks.prepareMedia,
   createDeskSession: mocks.createDesk,
   updateDeskSession: mocks.updateDesk,
   leaveDeskSession: mocks.leaveDesk,
@@ -344,6 +346,65 @@ describe("softphone registration lifecycle", () => {
     unmount();
   });
 
+  it.each([true, false])(
+    "keeps the microphone closed while preparing an offer (park available=%s)",
+    async (ok) => {
+      const incoming = serviceInvitation();
+      const offerId = incoming.headers["X-Outbound-Dialer-Operation-ID"];
+      const callId = incoming.headers["X-Outbound-Dialer-Call-ID"];
+      incoming.headers["X-Outbound-Dialer-Invite-Kind"] = "inbound_prepare";
+      mocks.prepareMedia.mockResolvedValueOnce({ ok });
+      const { result, unmount } = await nativePhone({
+        expectedRevision: "1",
+        prepareInboundOfferId: offerId,
+        pendingInbound: { callId, deadlineAt: new Date(Date.now() + 30000).toISOString() }
+      });
+      const capture = vi.mocked(navigator.mediaDevices.getUserMedia);
+      capture.mockClear();
+      await act(async () => mocks.registerers[0].stateListener?.("Registered"));
+      expect(mocks.prepareMedia).toHaveBeenCalledWith(
+        offerId,
+        expect.objectContaining({ expectedRevision: "1" })
+      );
+      expect(mocks.createHandler).toHaveBeenCalledTimes(ok ? 0 : 1);
+      if (ok) {
+        const silent = { stop: vi.fn() };
+        vi.stubGlobal(
+          "AudioContext",
+          class {
+            createMediaStreamDestination() {
+              return { stream: { getAudioTracks: () => [silent] } };
+            }
+            createConstantSource() {
+              return { offset: { value: 1 }, connect: vi.fn(), start: vi.fn() };
+            }
+            async resume() {}
+            async close() {}
+          }
+        );
+        mocks.authorizeInvite.mockImplementationOnce(async (input) => ({ authorized: true, ...input }));
+        const peer = { connectionState: "connecting" };
+        Object.assign(incoming.invitation, { sessionDescriptionHandler: { peerConnection: peer } });
+        await act(async () => {
+          await mocks.userAgents[0].options.delegate?.onInvite?.(incoming.invitation as never);
+        });
+        expect(incoming.invitation.accept).toHaveBeenCalledOnce();
+        incoming.emit("Established");
+        expect(result.current.getPreparedInboundLeg?.(offerId)).toBeUndefined();
+        peer.connectionState = "connected";
+        expect(result.current.getPreparedInboundLeg?.(offerId)).toBe(
+          incoming.headers["X-Outbound-Dialer-Leg-ID"]
+        );
+        expect(result.current.getPreparedInboundLeg?.("another")).toBeUndefined();
+        incoming.emit("Terminated");
+        expect(silent.stop).toHaveBeenCalledOnce();
+        expect(result.current.getPreparedInboundLeg?.(offerId)).toBeUndefined();
+      }
+      expect(capture).not.toHaveBeenCalled();
+      unmount();
+    }
+  );
+
   it("only assigns gathered inbound candidates to the matching authorized dialog", async () => {
     const incoming = serviceInvitation();
     incoming.headers["X-Outbound-Dialer-Invite-Kind"] = "inbound";
@@ -528,51 +589,56 @@ describe("softphone registration lifecycle", () => {
     expect(mocks.authorizeInvite).toHaveBeenCalledTimes(1);
     unmount();
   });
-  it("keeps all inbound ICE candidates and releases gathering shortly after UDP relay is available", async () => {
-    const { unmount } = await nativePhone();
-    vi.useFakeTimers();
-    mocks.authorizeInvite.mockImplementationOnce(async (input) => ({ authorized: true, ...input }));
-    const { headers, invitation } = serviceInvitation();
-    headers["X-Outbound-Dialer-Invite-Kind"] = "inbound";
-    const handler = new Web.SessionDescriptionHandler({} as never, vi.fn());
-    const peer = handler.peerConnection!;
-    const description = {
-      contentType: "application/sdp",
-      body: [
-        "m=audio 32000 UDP/TLS/RTP/SAVPF 0",
-        "c=IN IP4 192.0.2.1",
-        "a=rtcp-mux",
-        "a=candidate:1 1 udp 200 192.0.2.1 32000 typ srflx",
-        "a=candidate:2 1 udp 100 198.51.100.1 33000 typ relay",
-        ""
-      ].join("\r\n")
-    };
-    vi.mocked(handler.getDescription).mockResolvedValue(description);
-    const answer = deferred<void>();
-    invitation.accept.mockImplementationOnce(() => {
-      invitation.delegate.onSessionDescriptionHandler?.(handler);
-      return answer.promise;
-    });
-    await act(async () => {
-      mocks.userAgents[0].options.delegate?.onInvite?.(invitation as never);
-    });
-    expect(invitation.accept).toHaveBeenCalledOnce();
+  it.each(["inbound", "outbound"])(
+    "keeps %s ICE candidates and releases gathering shortly after UDP relay is available",
+    async (direction) => {
+      const { unmount } = await nativePhone();
+      vi.useFakeTimers();
+      mocks.authorizeInvite.mockImplementationOnce(async (input) => ({ authorized: true, ...input }));
+      const { headers, invitation } = serviceInvitation();
+      if (direction === "inbound") headers["X-Outbound-Dialer-Invite-Kind"] = "inbound";
+      const handler = new Web.SessionDescriptionHandler({} as never, vi.fn());
+      const peer = handler.peerConnection!;
+      const description = {
+        contentType: "application/sdp",
+        body: [
+          "m=audio 32000 UDP/TLS/RTP/SAVPF 0",
+          "c=IN IP4 192.0.2.1",
+          "a=rtcp-mux",
+          "a=candidate:1 1 udp 200 192.0.2.1 32000 typ srflx",
+          "a=candidate:2 1 udp 100 198.51.100.1 33000 typ relay",
+          ""
+        ].join("\r\n")
+      };
+      vi.mocked(handler.getDescription).mockResolvedValue(description);
+      const answer = deferred<void>();
+      invitation.accept.mockImplementationOnce(() => {
+        invitation.delegate.onSessionDescriptionHandler?.(handler);
+        return answer.promise;
+      });
+      await act(async () => {
+        mocks.userAgents[0].options.delegate?.onInvite?.(invitation as never);
+      });
+      expect(invitation.accept).toHaveBeenCalledOnce();
 
-    const reportCandidate = (type: "srflx" | "relay") =>
-      peer.dispatchEvent(Object.assign(new Event("icecandidate"), { candidate: { type, protocol: "udp" } }));
-    reportCandidate("srflx");
-    await vi.advanceTimersByTimeAsync(200);
-    expect(handler.iceGatheringComplete).not.toHaveBeenCalled();
-    reportCandidate("relay");
-    await vi.advanceTimersByTimeAsync(200);
-    expect(handler.iceGatheringComplete).toHaveBeenCalledOnce();
-    expect(await handler.getDescription()).toEqual(description);
-    await act(async () => answer.resolve());
-    reportCandidate("relay");
-    await vi.advanceTimersByTimeAsync(200);
-    expect(handler.iceGatheringComplete).toHaveBeenCalledOnce();
-    unmount();
-  });
+      const reportCandidate = (type: "srflx" | "relay") =>
+        peer.dispatchEvent(
+          Object.assign(new Event("icecandidate"), { candidate: { type, protocol: "udp" } })
+        );
+      reportCandidate("srflx");
+      await vi.advanceTimersByTimeAsync(200);
+      expect(handler.iceGatheringComplete).not.toHaveBeenCalled();
+      reportCandidate("relay");
+      await vi.advanceTimersByTimeAsync(200);
+      expect(handler.iceGatheringComplete).toHaveBeenCalledOnce();
+      expect(await handler.getDescription()).toEqual(description);
+      await act(async () => answer.resolve());
+      reportCandidate("relay");
+      await vi.advanceTimersByTimeAsync(200);
+      expect(handler.iceGatheringComplete).toHaveBeenCalledOnce();
+      unmount();
+    }
+  );
 
   it("E04.2: cancellation while authorization is held cannot accept or clear a newer invitation", async () => {
     const { unmount, result } = await nativePhone();

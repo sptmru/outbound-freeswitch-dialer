@@ -1,3 +1,4 @@
+import { recordCallAction } from "../../setup-timing";
 import { useEffect, useRef, useState } from "react";
 import { PhoneIncoming, PhoneForwarded } from "lucide-react";
 import type { AcceptCallOfferResponse, AgentDeskResponse, DeskMutationRequest } from "../../types";
@@ -132,6 +133,7 @@ export function CallOfferCard({
     try {
       await run(async () => {
         if (kind === "accept") {
+          recordCallAction(offer.callId, performance.now());
           const response = await acceptCallOffer(offer.id, retry.current!.input);
           if (response?.preparedLegUuid) await activatePreparedInbound?.(response);
         } else {

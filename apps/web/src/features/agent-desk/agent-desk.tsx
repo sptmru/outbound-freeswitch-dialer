@@ -1,3 +1,4 @@
+import { recordCallAction } from "../../setup-timing";
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -219,9 +220,12 @@ export function AgentDesk({
     const capturedAuthority = authority;
     if (!desk.coordination) softphone.startBrowserRingback();
     try {
+      const actionAt = performance.now();
       const response = action();
       const sentRetry = automatic ? null : manualRetry.current;
       const result = await response;
+      if (!automatic && "status" in result && result.status === "started")
+        recordCallAction(result.callId, actionAt);
       if ("status" in result && result.status === "started" && sentRetry === manualRetry.current)
         manualRetry.current = null;
       if (

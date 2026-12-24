@@ -14,6 +14,12 @@ import { maxotelConfiguration } from "./maxotel-config.js";
 import { loadConfig } from "./config.js";
 import { readDeskCoordination } from "./dashboard/desk-coordination.js";
 import { dispatchInboundOffers, ignoreInboundOffer } from "./inbound-dispatcher.js";
+import {
+  prepareInboundMedia,
+  discardUnusedInboundMedia,
+  authorizePreparedMedia,
+  activatePreparedMedia
+} from "./inbound-media-preparation.js";
 import { acceptInboundOffer } from "./inbound-acceptance.js";
 import { persistInboundQueueEvent } from "./inbound-queue.js";
 import { getAgentHistory } from "./dashboard/agent-history.js";
@@ -144,6 +150,7 @@ test(
       assert.equal(await admitMaxotelOffer(f.pool, call), true);
       const projection = await readDeskCoordination(f.pool, f.userId, null);
       assert.equal(projection?.offer?.id, call.offerId);
+      assert.equal(projection?.offer?.prepareMedia, true);
       assert.equal(projection?.offer?.campaignId, null);
       assert.equal(projection?.offer?.callingNumber, call.caller);
       await f.end(call.uuid, "ORIGINATOR_CANCEL", randomUUID());
@@ -375,3 +382,109 @@ test(
     }
   }
 );
+
+test("MaxoTel adopts only an authorized parked leg after manual acceptance", options, async () => {
+  const f = await fixture();
+  try {
+    const call = await f.incoming();
+    const username = "desk_" + randomUUID().replaceAll("-", "");
+    const endpoint = `sofia/internal-webrtc/sip:${username}@127.0.0.1;transport=wss`;
+    await f.pool.query(
+      "update agent_desk_sessions set endpoint_pin=$2,verified_endpoint=$2,sip_username=$3 where id=$1",
+      [f.input.deskSessionId, endpoint, username]
+    );
+    let command = "";
+    let finish!: (response: { body: string }) => void;
+    const pending = new Promise<{ body: string }>((resolve) => {
+      finish = resolve;
+    });
+    const errors: unknown[] = [];
+    const prepared = await prepareInboundMedia(
+      f.pool,
+      { ...config, CALL_COORDINATION_ENABLED: true },
+      f.actor,
+      call.offerId,
+      f.mutation(),
+      (err) => errors.push(err),
+      async (_, cmd) => {
+        command = cmd;
+        return pending;
+      }
+    );
+    assert.equal(prepared, true);
+    const legUuid = (
+      await f.one("select leg_uuid from inbound_media_preparations where offer_id=$1", [call.offerId])
+    ).leg_uuid;
+    assert.ok(command.includes(`origination_uuid=${legUuid}`));
+    assert.ok(command.endsWith(endpoint + " &park()"));
+    assert.match(command, /Invite-Kind=inbound_prepare/);
+    const identity = {
+      callId: call.uuid,
+      operationId: call.offerId,
+      legUuid,
+      dialogId: randomUUID(),
+      deskSessionId: f.input.deskSessionId,
+      bindingGeneration: "1"
+    };
+    assert.equal(await authorizePreparedMedia(f.pool, f.actor, identity), true);
+    assert.equal(
+      await authorizePreparedMedia(f.pool, f.actor, { ...identity, dialogId: randomUUID() }),
+      false
+    );
+    assert.equal(await activatePreparedMedia(f.pool, f.actor, call.offerId, legUuid), false);
+    finish({ body: "+OK " + legUuid });
+    for (let i = 0; i < 50; i++) {
+      if (
+        (await f.one("select ready_at from inbound_media_preparations where offer_id=$1", [call.offerId]))
+          .ready_at
+      )
+        break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.deepEqual(errors, []);
+    const result = await acceptInboundOffer(f.pool, f.actor, call.offerId, {
+      ...f.mutation(),
+      preparedLegUuid: legUuid
+    });
+    assert.ok("preparedLegUuid" in result);
+    assert.equal(result.preparedLegUuid, legUuid);
+    assert.equal(await activatePreparedMedia(f.pool, f.actor, call.offerId, legUuid), true);
+    assert.equal(
+      (await f.one("select pstn_answered_at from calls where id=$1", [call.uuid])).pstn_answered_at,
+      null
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("MaxoTel CANCEL retires the unused parked leg without answering", options, async () => {
+  const f = await fixture();
+  try {
+    const call = await f.incoming();
+    const leg = randomUUID();
+    await f.pool.query(
+      `insert into inbound_media_preparations(offer_id,leg_uuid,expires_at,sender_finished_at)
+    values($1,$2,clock_timestamp()+interval '15 seconds',clock_timestamp())`,
+      [call.offerId, leg]
+    );
+    const commands: string[] = [];
+    const clean = () =>
+      discardUnusedInboundMedia(f.pool, config, async (_, cmd) => {
+        commands.push(cmd);
+        return { body: "false" };
+      });
+    await clean();
+    assert.deepEqual(commands, []);
+    await f.end(call.uuid, "ORIGINATOR_CANCEL");
+    await clean();
+    await clean();
+    assert.deepEqual(commands, [`uuid_kill ${leg} NORMAL_CLEARING`, `uuid_exists ${leg}`]);
+    assert.ok(
+      (await f.one("select retired_at from inbound_media_preparations where offer_id=$1", [call.offerId]))
+        .retired_at
+    );
+  } finally {
+    await f.cleanup();
+  }
+});

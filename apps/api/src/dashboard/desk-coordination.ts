@@ -1,3 +1,4 @@
+import { preparationAllowedSql } from "../inbound-preparation-policy.js";
 import { waitingInboundSql } from "../inbound-recipient.js";
 import type { DeskCoordination } from "@outbound-dialer/shared";
 import type pg from "pg";
@@ -57,7 +58,7 @@ export async function readDeskCoordination(
         'state',o.state,'deadlineAt',o.deadline_at,'campaignId',c.campaign_id,
         'callingNumber',coalesce(case when c.direction='outbound' then c.normalized_destination_number
           else c.calling_number end,'unknown'),'closureReason',o.reason)
-        || case when o.kind='inbound' and q.prepare_media_enabled
+        || case when o.kind='inbound' and ${preparationAllowedSql}
              then '{"prepareMedia":true}'::jsonb else '{}'::jsonb end as payload
       from call_offers o join calls c on c.id=o.call_id
       left join inbound_queues q on q.id=c.inbound_queue_id

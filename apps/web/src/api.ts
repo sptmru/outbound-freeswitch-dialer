@@ -1,3 +1,4 @@
+import type { SetupTimings } from "@outbound-dialer/shared";
 import type {
   CreateDeskSessionRequest,
   UpdateDeskSessionRequest,
@@ -764,5 +765,16 @@ export function cancelTransfer(callId: string, transferId: string, input: DeskMu
   return apiFetch<{ status: "applied"; revision: string; transfer?: import("./types").TransferSnapshot }>(
     `/agent/calls/${encodeURIComponent(callId)}/transfers/${encodeURIComponent(transferId)}`,
     { method: "DELETE", body: JSON.stringify(input) }
+  );
+}
+
+export async function submitSetupTiming(callId: string, legUuid: string, offsets: SetupTimings) {
+  return apiFetch<void>(
+    `/agent/calls/${encodeURIComponent(callId)}/legs/${encodeURIComponent(legUuid)}/setup-timing`,
+    {
+      method: "POST",
+      body: JSON.stringify(offsets),
+      keepalive: true
+    }
   );
 }

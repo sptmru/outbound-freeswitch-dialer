@@ -365,3 +365,18 @@ export const inboundPhaseTransitions: Record<InboundPhase, readonly InboundPhase
   failed: [],
   canceled: []
 };
+
+// Monotonic offsets from the browser receiving the service INVITE.
+export const setupTimingFields = [
+  "actionMs",
+  "authorizedMs",
+  "microphoneMs",
+  "firstRelayMs",
+  "gatheringCompleteMs",
+  "gatheringReleasedMs",
+  "sipAcceptedMs",
+  "connectedMs",
+  "activatedMs",
+  "firstAudioSamplesMs"
+] as const;
+export type SetupTimings = Partial<Record<(typeof setupTimingFields)[number], number>>;

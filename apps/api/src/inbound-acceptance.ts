@@ -152,11 +152,12 @@ export async function acceptInboundOffer(
       if (!customerLeg) return { conflict: "coordination_unavailable" };
       const prepared =
         input.preparedLegUuid &&
-        (
-          await db.query("select 1 from inbound_queues where id=$1 and prepare_media_enabled for share", [
-            call.inbound_queue_id
-          ])
-        ).rowCount
+        ((call.source === "maxotel" && call.state === "received") ||
+          (
+            await db.query("select 1 from inbound_queues where id=$1 and prepare_media_enabled for share", [
+              call.inbound_queue_id
+            ])
+          ).rowCount)
           ? (
               await db.query(
                 `update inbound_media_preparations set adopted_at=clock_timestamp()

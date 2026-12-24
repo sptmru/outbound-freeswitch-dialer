@@ -858,6 +858,23 @@
     "required": ["items"],
     "additionalProperties": false
   },
+  "SetupTimings": {
+    "$id": "SetupTimings",
+    "type": "object",
+    "properties": {
+      "actionMs": { "type": "number" },
+      "authorizedMs": { "type": "number" },
+      "microphoneMs": { "type": "number" },
+      "firstRelayMs": { "type": "number" },
+      "gatheringCompleteMs": { "type": "number" },
+      "gatheringReleasedMs": { "type": "number" },
+      "sipAcceptedMs": { "type": "number" },
+      "connectedMs": { "type": "number" },
+      "activatedMs": { "type": "number" },
+      "firstAudioSamplesMs": { "type": "number" }
+    },
+    "additionalProperties": false
+  },
   "CallState": {
     "$id": "CallState",
     "type": "string",

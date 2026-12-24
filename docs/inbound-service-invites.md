@@ -86,13 +86,14 @@ gathering with the provisioned ICE servers. The remaining endpoint time allows
 SDP generation and SIP signaling. The existing inbound queue deadline still
 limits acceptance and retries.
 
-For an initial inbound service INVITE, the browser can finish gathering shortly
-after a UDP relay candidate appears. The SDP answer preserves the browser's
-direct and TURN relay candidates. FreeSWITCH offers ICE Lite on this WebRTC leg
+For initial coordinated service INVITEs (including outbound, inbound and transfer),
+the browser can finish gathering 200 ms after the first UDP relay candidate.
+Without that candidate the normal completion or six-second timeout applies. The SDP answer preserves the browser's
+direct and TURN relay candidates. FreeSWITCH offers ICE Lite on inbound WebRTC legs
 so the browser nominates a reachable ICE pair. It can select a direct path or
 use a relay when direct media is blocked.
 
-When a registered Desk shows a pending inbound offer, it prepares one WebRTC
+When full preparation is disabled or declined, a registered Desk with a pending inbound offer prepares one WebRTC
 peer with a single ICE candidate pool. The peer gathers local candidates
 without opening the microphone or answering SIP. Only the matching authorized
 inbound dialog can use it. If the offer disappears or expires before use, the
@@ -101,8 +102,11 @@ follow acceptance.
 
 ### Prepared media pilot
 
-When an administrator enables **Warm up WebRTC while ringing** in an inbound
-queue, the Desk can ask
+MaxoTel Hosted PBX offers in `received` automatically request preparation for
+the addressed agent. They have no Dialler queue. For Dialler queues in
+`queued`, administrators control this with **Warm up WebRTC while ringing**.
+The deployment allows one speculative channel at a time. Other recipients
+can still accept normally. The Desk calls
 `POST /agent/call-offers/:offerId/prepare-media` to park an isolated WebRTC leg
 for the pending offer. The service INVITE authorizes an exact offer, Desk
 binding and physical dialog. The browser sends a silent track and keeps the
@@ -121,6 +125,32 @@ capacity budget. Cleanup checks switch absence before releasing that channel.
 The Agent Desk refreshes the call snapshot promptly if browser audio starts
 while the inbound call is still shown as connecting. The server's confirmed
 bridge determines the connected status.
+
+### Measuring browser setup
+
+Look for `event=browser_setup_timing` in API logs and correlate `callId` and
+`legUuid` with FreeSWITCH and `call_events`. The browser makes a best-effort
+`POST /agent/calls/:callId/legs/:legUuid/setup-timing` for established agent legs.
+Only the owning user can submit for a participation created within five minutes.
+The API logs numeric offsets only. No SDP, candidate addresses or audio are sent.
+
+All offsets are milliseconds relative to browser receipt of the service INVITE.
+`actionMs` is the manual start or Accept action, often negative for outbound
+and positive for prepared inbound. Automatic starts may omit it.
+`authorizedMs`, `microphoneMs`, `firstRelayMs` (UDP), `gatheringReleasedMs`
+(early release), `gatheringCompleteMs` (native completion), `sipAcceptedMs`
+(SIP.js accept resolved), `connectedMs` (peer connected) and `activatedMs`
+(prepared microphone activation acknowledged) describe setup. Missing events
+are omitted. Native gathering may continue after the SIP answer.
+
+`firstAudioSamplesMs` is the first observation of received audio samples
+beyond concealment, sampled about every 100 ms for up to 12 seconds after
+establishment or prepared activation. It can include silence or early media.
+It does not prove audible speech or speaker playback. Subtract `actionMs`
+for a browser-only elapsed time. Compare medians and p90 separately for
+prepared and ordinary calls. Check outbound customer CHANNEL_CREATE and
+inbound CHANNEL_BRIDGE independently. Avoid subtracting browser offsets
+from server wall timestamps.
 
 ## Verification and boundaries
 

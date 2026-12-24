@@ -38,6 +38,44 @@ const config = {
 } as AppConfig;
 
 describe("dashboard route helpers", () => {
+  it("accepts only bounded setup offsets for the authenticated agent's recent leg", async () => {
+    const routeConfig = {
+      ...config,
+      JWT_SECRET: "setup-route-test-disposable",
+      JWT_EXPIRES_SECONDS: 3600
+    } as AppConfig;
+    const agent = userRow({ role: "agent" });
+    const leg = "44444444-4444-4444-8444-444444444444";
+    const pool = createQueryPool((sql, params) => {
+      if (sql.includes("from users")) return rows([{ ...agent, is_active: true, auth_version: 1 }]);
+      assert.match(sql, /l.freeswitch_uuid=\$2/);
+      assert.match(sql, /a.user_id=\$3/);
+      assert.equal(params[2], agent.id);
+      return rows(params[1] === leg ? [{}] : []);
+    });
+    const app = Fastify();
+    app.setErrorHandler((error, _request, reply) =>
+      error instanceof ZodError ? reply.code(400).send({}) : reply.send(error)
+    );
+    registerDashboardRoutes(app, routeConfig, pool);
+    const token = signAuthToken(routeConfig, { sub: agent.id, email: agent.email, role: "agent", ver: 1 });
+    const post = (payload: Record<string, unknown>, id = leg) =>
+      app.inject({
+        method: "POST",
+        url: `/agent/calls/${selectedCampaignId}/legs/${id}/setup-timing`,
+        headers: { authorization: `Bearer ${token}` },
+        payload
+      });
+    try {
+      assert.equal((await post({ actionMs: -130, authorizedMs: 200 })).statusCode, 204);
+      assert.equal((await post({ actionMs: 1 }, selectedCampaignId)).statusCode, 404);
+      assert.equal((await post({ sdp: "unexpected" })).statusCode, 400);
+      assert.equal((await post({ connectedMs: 120001 })).statusCode, 400);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("rejects agent recording overrides and retires global defaults", async () => {
     const routeConfig = {
       ...config,

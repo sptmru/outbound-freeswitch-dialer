@@ -453,6 +453,14 @@ try {
       };
     });
     const page = await context.newPage();
+    const setupReports = [];
+    page.on("response", (response) => {
+      if (response.url().endsWith("/setup-timing"))
+        setupReports.push({
+          status: response.status(),
+          offsets: response.request().postDataJSON()
+        });
+    });
     page.on("websocket", (ws) => {
       for (const [event, direction] of [
         ["framesent", "sent"],
@@ -667,6 +675,21 @@ try {
     assert.match(await command(`uuid_bridge ${seeded.customerUuid} ${seeded.agentUuid}`), /^\+OK/);
     await page.waitForFunction(() => window.d01?.callState === "active");
     const baseline = await media(page);
+    if (serviceMatrix) {
+      await until(() => setupReports.length > 0, "browser setup timing", 15000);
+      assert.equal(setupReports.length, 1);
+      const { status, offsets } = setupReports[0];
+      assert.equal(status, 204);
+      for (const field of [
+        "authorizedMs",
+        "microphoneMs",
+        "sipAcceptedMs",
+        "connectedMs",
+        "firstAudioSamplesMs"
+      ])
+        assert.ok(Number.isInteger(offsets[field]), `Missing ${field} in ${JSON.stringify(offsets)}`);
+      await pass(`${direction}: authenticated browser setup timing received`, { offsets });
+    }
     if (serviceMatrix && seeded.sourceUuid) {
       const bridges = observer.events
         .filter(

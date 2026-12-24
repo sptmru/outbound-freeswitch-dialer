@@ -1,4 +1,4 @@
-import { manualCallOutcomes } from "@outbound-dialer/shared";
+import { manualCallOutcomes, setupTimingFields } from "@outbound-dialer/shared";
 import type { FastifySchema } from "fastify";
 
 type JsonSchema = Record<string, unknown>;
@@ -540,6 +540,23 @@ add(
   {
     params: callParams,
     body: ref("BrowserMediaTelemetryRequest"),
+    successStatus: 204,
+    errors: [...agentErrors, 404]
+  }
+);
+add(
+  "POST",
+  "/agent/calls/:callId/legs/:legUuid/setup-timing",
+  "Log browser call setup timings",
+  "Optional millisecond offsets relative to service INVITE receipt. An earlier Call action is negative. Requires the agent's own leg created within five minutes.",
+  {
+    params: object({ callId: uuid("Product call"), legUuid: uuid("Concrete FreeSWITCH agent leg") }),
+    body: object(
+      Object.fromEntries(
+        setupTimingFields.map((field) => [field, { type: "integer", minimum: -120000, maximum: 120000 }])
+      ),
+      []
+    ),
     successStatus: 204,
     errors: [...agentErrors, 404]
   }
